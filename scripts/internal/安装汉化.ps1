@@ -11,6 +11,16 @@
 
 $ErrorActionPreference = "Stop"
 
+# Explicitly load the host-compatible hashing module; a custom PSModulePath may put
+# the bundled PowerShell 7 module ahead of Windows PowerShell 5.1.
+$utilityModule = Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1'
+Remove-Module Microsoft.PowerShell.Utility -Force -ErrorAction SilentlyContinue
+if (Test-Path -LiteralPath $utilityModule) {
+  Import-Module $utilityModule -ErrorAction Stop
+} else {
+  Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop
+}
+
 $scriptRoot = Split-Path -Parent $PSCommandPath
 $repoRoot = Split-Path -Parent (Split-Path -Parent $scriptRoot)
 $packageRoot = $repoRoot

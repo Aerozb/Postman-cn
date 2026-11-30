@@ -1,5 +1,14 @@
 ﻿# Windows x64 官方升级包：有界查询、校验后解包、同版本保留现有汉化。
 # 仅函数定义；网络及文件边界可供离线回归替换。
+# Explicitly load the host-compatible hashing module; a custom PSModulePath may put
+# the bundled PowerShell 7 module ahead of Windows PowerShell 5.1.
+$utilityModule = Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1'
+Remove-Module Microsoft.PowerShell.Utility -Force -ErrorAction SilentlyContinue
+if (Test-Path -LiteralPath $utilityModule) {
+  Import-Module $utilityModule -ErrorAction Stop
+} else {
+  Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop
+}
 . (Join-Path $PSScriptRoot 'ASAR元数据.ps1')
 
 function Assert-OfficialVersion {

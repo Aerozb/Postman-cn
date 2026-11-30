@@ -2,6 +2,14 @@
 
 # 由 postman-zh.bat test 调用。只加载函数；进程、偏好、网络和时钟全部使用内存桩。
 $ErrorActionPreference = 'Stop'
+# 继承自 Codex 的 PSModulePath 可能优先选到 PowerShell 7 模块，固定使用当前主机的 Utility。
+$utilityModule = Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1'
+Remove-Module Microsoft.PowerShell.Utility -Force -ErrorAction SilentlyContinue
+if (Test-Path -LiteralPath $utilityModule) {
+  Import-Module $utilityModule -ErrorAction Stop
+} else {
+  Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop
+}
 $scriptsRoot = Split-Path -Parent $PSScriptRoot
 $internalRoot = Join-Path $scriptsRoot 'internal'
 $dataRoot = Join-Path $scriptsRoot 'data'
