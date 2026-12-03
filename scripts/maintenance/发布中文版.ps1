@@ -62,6 +62,7 @@ if (Test-Path -LiteralPath $utilityModule) {
   Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop
 }
 . (Join-Path $PSScriptRoot '../lib/ASAR元数据.ps1')
+. (Join-Path $PSScriptRoot '../lib/系统代理.ps1')
 $script:ExpectedRepo = 'Aerozb/Postman-cn'
 $script:RepoDirName  = 'Postman-cn'
 
@@ -173,48 +174,11 @@ function Get-PublishGitHubRepository {
   return $repo
 }
 
-function Get-PublishSystemProxy {
-  param([object]$Settings)
-  if ($null -eq $Settings -or $Settings.ProxyEnable -ne 1 -or -not $Settings.ProxyServer) { return $null }
-  $server = ([string]$Settings.ProxyServer).Trim()
-  $addresses = @{}
-  if ($server.Contains('=')) {
-    foreach ($part in ($server -split ';')) {
-      if ($part -match '^\s*(https?)\s*=\s*(.+?)\s*$') { $addresses[$Matches[1].ToLowerInvariant()] = $Matches[2] }
-    }
-  } else {
-    $addresses.https = $server
-    $addresses.http = $server
-  }
-  # 只有 http= 的按协议代理并不代理 GitHub HTTPS，保持 Windows 的原意。
-  if (-not $addresses.https) { return $null }
-  foreach ($protocol in @($addresses.Keys)) {
-    $address = [string]$addresses[$protocol]
-    if ($address -notmatch '^[a-z][a-z0-9+.-]*://') { $address = 'http://' + $address }
-    $uri = $null
-    if (-not [Uri]::TryCreate($address, [UriKind]::Absolute, [ref]$uri) -or $uri.Scheme -notin @('http', 'https') -or -not $uri.Host -or $uri.Query -or $uri.Fragment -or $uri.AbsolutePath -ne '/') { return $null }
-    $addresses[$protocol] = $uri.AbsoluteUri.TrimEnd('/')
-  }
-  # 排除表也随静态系统代理继承；显式 NO_PROXY 在调用处保持优先。
-  $bypass = @()
-  foreach ($entry in (([string]$Settings.ProxyOverride) -split ';')) {
-    $entry = $entry.Trim()
-    if (-not $entry) { continue }
-    if ($entry -eq '<local>') { $bypass += @('localhost', '127.0.0.1', '::1') }
-    else { $bypass += $entry }
-  }
-  return [pscustomobject]@{ Https = $addresses.https; Http = $addresses.http; NoProxy = ($bypass -join ',') }
-}
-
 function Initialize-PublishNetwork {
   # 双击 bat 的新进程没有维护终端里临时设置的 HTTPS_PROXY；仅在没有显式
   # 代理环境变量时沿用 Windows 已启用的静态代理，不写注册表或全局 Git 配置。
-  foreach ($name in @('HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY')) {
-    if (-not [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name, 'Process'))) { return }
-  }
   try {
-    $settings = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction Stop
-    $proxy = Get-PublishSystemProxy $settings
+    $proxy = Get-PostmanSystemProxy
     if ($null -eq $proxy) { return }
     $env:HTTPS_PROXY = $proxy.Https
     if ($proxy.Http) { $env:HTTP_PROXY = $proxy.Http }
@@ -379,6 +343,26 @@ function Test-BinaryContains {
   return $false
 }
 
+function Assert-PublishMainBranch {
+  param([string]$Repository)
+  $branch = Invoke-Native git @('-C', $Repository, 'symbolic-ref', '--quiet', '--short', 'HEAD')
+  if ($branch.Code -ne 0 -or $branch.Out.Trim() -cne 'main') {
+    throw '自动发布只允许在 main 分支提交和推送；请先合并到 main，或使用 -SkipPush 发布已上传的提交。'
+  }
+}
+
+function Get-PublishReleaseCommit {
+  param([string]$Repository)
+  $head = Invoke-Native git @('-C', $Repository, 'rev-parse', '--verify', 'HEAD')
+  if ($head.Code -ne 0 -or $head.Out.Trim() -notmatch '^[a-f0-9]{40}$') { throw '无法确认待发布提交。' }
+  $commit = $head.Out.Trim()
+  $remote = Invoke-GitHubRead -Arguments @('api', '--hostname', 'github.com', "repos/$($script:ExpectedRepo)/commits/$commit", '--jq', '.sha')
+  if ($remote.Code -ne 0 -or $remote.Out.Trim() -cne $commit) {
+    throw '当前提交尚未在目标 GitHub 仓库确认，已停止发布并保留现有 Release。'
+  }
+  return $commit
+}
+
 function Confirm-Step([string]$Message) {
   if ($Yes) { return $true }
   Write-Host ""
@@ -389,12 +373,12 @@ function Confirm-Step([string]$Message) {
 
 # ---------- 路径 ----------
 # 本脚本支持放在仓库的 scripts\maintenance\ 下，也兼容放在
-# postman-zh-workspace\ 下的旧位置。通过查找 payload\zh-localize.js 定位仓库。
+# postman-zh-workspace\ 下的旧位置。通过查找 payload\src\manifest.json 定位仓库。
 $scriptDir = Split-Path -Parent $PSCommandPath
 $repoDir = $null
 $candidate = $scriptDir
 while ($candidate) {
-  if (Test-Path -LiteralPath (Join-Path $candidate 'payload\zh-localize.js')) {
+  if (Test-Path -LiteralPath (Join-Path $candidate 'payload\src\manifest.json')) {
     $repoDir = $candidate
     break
   }
@@ -404,12 +388,12 @@ while ($candidate) {
 }
 if (-not $repoDir) {
   $workspaceCandidate = Join-Path $scriptDir $script:RepoDirName
-  if (Test-Path -LiteralPath (Join-Path $workspaceCandidate 'payload\zh-localize.js')) {
+  if (Test-Path -LiteralPath (Join-Path $workspaceCandidate 'payload\src\manifest.json')) {
     $repoDir = $workspaceCandidate
   }
 }
 if (-not $repoDir) {
-  throw "无法定位 Postman-cn 仓库：未找到 payload\zh-localize.js"
+  throw "无法定位 Postman-cn 仓库：未找到 payload\src\manifest.json"
 }
 $workspaceRoot = Split-Path -Parent $repoDir
 # Postman 目录的探测与解析只有这一份实现，菜单、安装、启动和发布共用。
@@ -495,10 +479,15 @@ if (-not (Test-Path -LiteralPath $repoDir)) {
   $problems.Add('仓库目录不存在')
 } else {
   Write-Ok "仓库目录：$repoDir"
-  if (-not (Test-Path -LiteralPath (Join-Path $repoDir 'payload\zh-localize.js'))) {
-    Write-Bad '仓库内缺少 payload\zh-localize.js（词典本体）'
+  if (-not (Test-Path -LiteralPath (Join-Path $repoDir 'payload\src\manifest.json'))) {
+    Write-Bad '仓库内缺少 payload\src\manifest.json（构建清单）'
     $problems.Add('词典文件缺失')
   }
+}
+
+# --- 自动推送分支 ---
+if (-not $SkipPush -and (Test-Path -LiteralPath (Join-Path $repoDir '.git'))) {
+  try { Assert-PublishMainBranch $repoDir } catch { $problems.Add($_.Exception.Message) }
 }
 
 # --- AGENTS.md 体积 ---
@@ -574,6 +563,13 @@ if (-not $appPath -or -not (Test-Path -LiteralPath $appPath -PathType Container)
       if ($asarStream) { $asarStream.Dispose() }
     }
     # 校验确实打过汉化补丁，别把英文原版发出去
+    try {
+      & node (Join-Path $repoDir 'scripts/lib/安装产物.js') $asar
+      if ($LASTEXITCODE -ne 0) { throw '安装产物与当前源码不一致，请先重新安装汉化。' }
+    } catch {
+      Write-Bad $_.Exception.Message
+      $problems.Add($_.Exception.Message)
+    }
     if (Test-BinaryContains -Path $asar -Needle 'postman-zh-localizer') { Write-Ok 'app.asar 已含汉化补丁标记' }
     else {
       Write-Bad 'app.asar 里没有汉化标记，可能是未汉化的原版！先跑 postman-zh.bat install'
@@ -628,6 +624,7 @@ if (-not $SkipPush) {
     if (-not $cur) { git remote add origin "https://github.com/$($script:ExpectedRepo).git" | Out-Null }
     elseif ($cur -notmatch [regex]::Escape($script:ExpectedRepo)) { git remote set-url origin "https://github.com/$($script:ExpectedRepo).git" | Out-Null }
 
+    Assert-PublishMainBranch $repoDir
     Assert-PublishCandidates (Get-PublishCandidates)
     Invoke-Native git @('add','-A') | Out-Null
     $staged = (git diff --cached --name-only | Measure-Object -Line).Lines
@@ -645,11 +642,11 @@ if (-not $SkipPush) {
       exit 1
     }
 
-    $pushArgs = @('push','-u','origin','main')
+    $pushArgs = @('push','-u','origin','HEAD:refs/heads/main')
     if ($Force) {
       Write-Warn2 "将【强制覆盖】远程 main 的全部历史，远程上不在本地的文件会消失（Release 资产不受影响）"
       if (-not (Confirm-Step "确认强推到 $($script:ExpectedRepo) main？")) { Write-Info '已取消推送'; $SkipPush = $true }
-      $pushArgs = @('push','--force','-u','origin','main')
+      $pushArgs = @('push','--force','-u','origin','HEAD:refs/heads/main')
     }
     if (-not $SkipPush) {
       $p = Invoke-Native git $pushArgs
@@ -752,7 +749,7 @@ if ($rc.ExitCode -ge 8) { Write-Bad "robocopy 失败（退出码 $($rc.ExitCode)
     }
     if ($hit) {
       Write-Bad "app.asar 内含个人标识 `"$hit`"，已中止发布"
-      Write-Info '请从 payload\zh-localize.js 移除硬编码的账号名，重新打补丁后再发'
+      Write-Info '请从 payload\src 源码移除硬编码的账号名，重新构建安装后再发'
       Remove-Item -LiteralPath $stage -Recurse -Force
       exit 1
     }
@@ -789,6 +786,7 @@ Write-Ok "app.asar  $([math]::Round((Get-Item $asarOut).Length/1MB,1)) MB"
 
 # --- 建 Release ---
 Write-Head "4. 发布 Release $Tag"
+$releaseCommit = Get-PublishReleaseCommit $repoDir
 $existingRelease = Invoke-GitHubRead -Arguments @('release','view',$Tag,'--repo',"github.com/$($script:ExpectedRepo)",'--json','tagName')
 if ($existingRelease.Code -ne 0 -and $existingRelease.Kind -ne 'NotFound') {
   Write-Bad (Get-GitHubFailureMessage $existingRelease.Kind)
@@ -829,7 +827,6 @@ if (@($assets | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) }
   Write-Bad '发布产物未生成完整，已停止上传。'
   exit 1
 }
-$releaseCommit = (git -C $repoDir rev-parse HEAD).Trim()
 # 先建草稿、上传并校验，再公开。上传途中不进入 /releases/latest，
 # 版本检查也就不会把空标签或只传了一半的包展示成已发布版本。
 $createArgs = @('release','create',$Tag) + $assets + @(

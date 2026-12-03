@@ -43,9 +43,11 @@ function checkRepository() {
 }
 
 async function main() {
+  require("./lib/构建汉化.js").build();
   const details = process.argv.includes("--details");
   const groups = [
     ["语法与文档链接", checkRepository],
+    ["构建与安装产物", () => require("./runtime/验证构建.js").runBuildTests()],
     ["词典读取与翻译样例", () => require("./runtime/验证词典工具.js").runDictionaryTests()],
     ["数据保护与翻译调度", () => require("./runtime/验证翻译调度.js").runLocalizationRuntimeTests()],
     ["CDP 与诊断输出", () => require("./runtime/验证诊断工具.js").runDiagnosticTests()],

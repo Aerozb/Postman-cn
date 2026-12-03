@@ -27,6 +27,9 @@ function runtime(source, options = {}) {
   const writes = [];
   const handlers = new Map();
   const pendingReplies = [];
+  const temporaryFiles = new Map();
+  const timers = new Map();
+  let timerId = 0;
   let prefs = options.prefs;
   let reply = options.reply || { json: release() };
   let now = Date.parse("2026-09-07T06:00:00Z");
@@ -42,13 +45,21 @@ function runtime(source, options = {}) {
       throw new Error("fixture file absent");
     },
     readdirSync() { return []; },
-    mkdirSync() {},
+    mkdirSync() { if (options.failWrite === "mkdir") throw new Error("fixture EACCES"); },
     writeFileSync(file, value) {
-      assert.equal(path.basename(file), "postman-zh-version-check.json");
+      if (options.failWrite === "write") throw new Error("fixture ENOSPC");
+      assert.match(path.basename(file), /^postman-zh-version-check.json.tmp-/);
       assert.notEqual(value.charCodeAt(0), 0xfeff);
-      prefs = JSON.parse(value);
+      temporaryFiles.set(file, value);
+    },
+    renameSync(file, target) {
+      if (options.failWrite === "rename") throw new Error("fixture EACCES");
+      assert.equal(path.basename(target), "postman-zh-version-check.json");
+      prefs = JSON.parse(temporaryFiles.get(file));
+      temporaryFiles.delete(file);
       writes.push(prefs);
-    }
+    },
+    unlinkSync(file) { temporaryFiles.delete(file); }
   };
   const httpStub = {
     get(url, settings, callback) {
@@ -83,6 +94,8 @@ function runtime(source, options = {}) {
     __dirname: path.join("fixture", "app.asar", "js"),
     process: { env: { APPDATA: "fixture-appdata" } },
     Date: Clock,
+    setTimeout(fn, delay) { const id = ++timerId; timers.set(id, { fn, at: now + delay }); return id; },
+    clearTimeout(id) { timers.delete(id); },
     require(name) {
       if (name === "path") return path;
       if (name === "fs") return fileStub;
@@ -94,11 +107,14 @@ function runtime(source, options = {}) {
   const api = module.exports;
   api.install({ handle: (name, fn) => handlers.set(name, fn) });
   return {
-    api, calls, writes,
+    api, calls, writes, timers, temporaryFiles,
     setReply(value) { reply = value; },
     setPrefs(value) { prefs = value; },
     deliver() { assert.ok(pendingReplies.length); pendingReplies.shift()(); },
-    advance(ms) { now += ms; },
+    advance(ms) {
+      now += ms;
+      for (const [id, item] of timers) if (item.at <= now) { timers.delete(id); item.fn(); }
+    },
     invoke(name, value) { return handlers.get("postman-zh:version-check:" + name)({}, value); }
   };
 }
@@ -160,6 +176,66 @@ async function runVersionCheckTests() {
     for (const bad of ["", "release", "12.26.5junk", "12.26.5.1.2"]) {
       assert.equal(api.compareVersions(bad, "12.26.5"), null);
       assert.equal(api.isNewer(bad, "12.26.5"), false);
+    }
+  });
+  await test("CLI 使用公共探测传入的安装版本", async () => {
+    const r = runtime(source, { local: "" });
+    assert.equal((await r.api.check(true, "12.26.5")).status, "latest");
+    assert.equal((await r.api.check(true, "invalid")).status, "error");
+    assert.equal(r.calls.length, 1);
+  });
+  for (const failWrite of ["mkdir", "write", "rename"]) {
+    await test("偏好" + failWrite + "失败明确拒绝且保留原状态", async () => {
+      const r = runtime(source, { prefs: { enabled: false, dismissedTag: "v12.26.0" }, failWrite });
+      assert.throws(() => r.invoke("set", true), /EACCES|ENOSPC/);
+      assert.equal(r.invoke("get"), false);
+      assert.throws(() => r.invoke("dismiss", "v12.27.0"), /EACCES|ENOSPC/);
+      assert.equal((await r.api.check(true)).status, "disabled");
+      assert.equal(r.calls.length, 0);
+      assert.equal(r.temporaryFiles.size, 0);
+    });
+  }
+  await test("请求总时限释放在途状态并清理计时器", async () => {
+    const r = runtime(source, { reply: { json: release(), deferred: true } });
+    const pending = r.api.check(true);
+    r.advance(10000);
+    assert.equal((await pending).detail, "timeout");
+    assert.equal(r.timers.size, 0);
+    r.setReply({ json: release() });
+    assert.equal((await r.api.check(true)).status, "latest");
+    assert.equal(r.calls.length, 2);
+    assert.equal(r.timers.size, 0);
+    r.deliver();
+    assert.equal((await r.api.check(false)).status, "latest");
+  });
+  await test("官方更新守卫写入失败不改变缓存或放行更新", async () => {
+    const guard = require("../lib/构建汉化.js").createArtifacts().outputs.get("payload/zh-update-guard.js");
+    for (const failing of [true, false]) {
+      const handlers = new Map(); let saved = false, temporary;
+      const context = vm.createContext({
+        process: { env: { APPDATA: "fixture-appdata" }, pid: 1 }, console,
+        setTimeout() {},
+        require(name) {
+          if (name === "path") return path;
+          if (name === "electron") return { ipcMain: { handle(name, fn) { handlers.set(name, fn); } } };
+          if (name === "fs") return {
+            readFileSync() { return JSON.stringify({ enabled: saved }); }, mkdirSync() {},
+            writeFileSync(_file, text) { temporary = JSON.parse(text).enabled; },
+            renameSync() { if (failing) throw new Error("fixture EACCES"); saved = temporary; },
+            unlinkSync() { temporary = undefined; }
+          };
+          throw new Error("unexpected guard import");
+        }
+      });
+      vm.runInContext(guard, context, { timeout: 1000 });
+      const get = handlers.get("postman-zh:updates:get");
+      const set = handlers.get("postman-zh:updates:set");
+      assert.equal(get(), false);
+      if (failing) assert.throws(() => set({}, true), /EACCES/);
+      else assert.equal(set({}, true), true);
+      assert.equal(get(), !failing);
+      assert.equal(saved, !failing);
+      assert.equal(temporary, undefined);
     }
   });
   await test("关闭时零网络请求且不写文件", async () => {

@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "localizer": [
+    "dictionary/exact-base.js",
+    "dictionary/exact-overrides.js",
+    "dictionary/controls.js",
+    "dictionary/phrases.js",
+    "dictionary/terms.js",
+    "dictionary/rules-priority.js",
+    "dictionary/rules-generated.js",
+    "dictionary/rules.js",
+    "runtime/selectors.js",
+    "runtime/matching.js",
+    "runtime/composites.js",
+    "dictionary/phrase-overrides.js",
+    "runtime/translation.js",
+    "runtime/menus.js",
+    "runtime/protection.js",
+    "runtime/text.js",
+    "runtime/scheduling.js",
+    "runtime/editable-canvas.js",
+    "runtime/special-ui.js",
+    "runtime/walk-frames.js",
+    "runtime/locale-sweep.js",
+    "runtime/update-ipc.js",
+    "runtime/update-controls.js",
+    "runtime/version-ui.js",
+    "runtime/styles.js",
+    "runtime/lifecycle.js",
+    "runtime/api.js",
+    "runtime/bootstrap.js"
+  ]
+}

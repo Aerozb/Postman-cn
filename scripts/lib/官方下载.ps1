@@ -9,7 +9,16 @@ if (Test-Path -LiteralPath $utilityModule) {
 } else {
   Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop
 }
+# 签名校验也须使用当前 PowerShell 自带模块，避免继承的模块路径混入其他版本。
+$securityModule = Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1'
+Remove-Module Microsoft.PowerShell.Security -Force -ErrorAction SilentlyContinue
+if (Test-Path -LiteralPath $securityModule) {
+  Import-Module $securityModule -ErrorAction Stop
+} else {
+  Import-Module Microsoft.PowerShell.Security -ErrorAction Stop
+}
 . (Join-Path $PSScriptRoot 'ASAR元数据.ps1')
+. (Join-Path $PSScriptRoot '系统代理.ps1')
 
 function Assert-OfficialVersion {
   param([string]$Version)
@@ -39,32 +48,14 @@ function Invoke-OfficialHttp {
     '--max-filesize', $(if ($OutFile) { '1073741824' } else { '2097152' }),
     '--write-out', "`nPOSTMAN_HTTP:%{http_code}")
   if ($OutFile) { $arguments += @('--output', $OutFile) }
-  # curl 自行遵循显式代理变量；未配置时沿用已启用的 Windows 静态 HTTPS 代理。
-  if (-not $env:HTTPS_PROXY -and -not $env:HTTP_PROXY -and -not $env:ALL_PROXY) {
-    try {
-      $settings = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
-      if ($settings.ProxyEnable -eq 1 -and $settings.ProxyServer) {
-        $server = [string]$settings.ProxyServer
-        if ($server.Contains('=')) {
-          $server = @($server -split ';' | Where-Object { $_ -match '^\s*https\s*=' } | Select-Object -First 1) -replace '^\s*https\s*=\s*', ''
-          $server = [string]($server | Select-Object -First 1)
-        }
-        if ($server) {
-          if ($server -notmatch '^\w+://') { $server = 'http://' + $server }
-          $proxy = $null
-          if ([Uri]::TryCreate($server, [UriKind]::Absolute, [ref]$proxy) -and
-              $proxy.Scheme -in @('http', 'https') -and $proxy.Host -and
-              -not $proxy.Query -and -not $proxy.Fragment -and $proxy.AbsolutePath -eq '/') {
-            $arguments += @('--proxy', $proxy.AbsoluteUri)
-            if (-not $env:NO_PROXY -and $settings.ProxyOverride) {
-              $bypass = ([string]$settings.ProxyOverride).Replace('<local>', 'localhost;127.0.0.1;::1').Replace(';', ',')
-              $arguments += @('--noproxy', $bypass)
-            }
-          }
-        }
-      }
-    } catch { }
-  }
+  # 显式环境变量优先；系统代理只作用于本次 curl，不写用户配置。
+  try {
+    $proxy = Get-PostmanSystemProxy
+    if ($null -ne $proxy) {
+      $arguments += @('--proxy', $proxy.Https)
+      if (-not $env:NO_PROXY -and $proxy.NoProxy) { $arguments += @('--noproxy', $proxy.NoProxy) }
+    }
+  } catch { }
   $arguments += $Url
   $oldPreference = $ErrorActionPreference
   try {

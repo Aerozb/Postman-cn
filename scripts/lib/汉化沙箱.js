@@ -5,19 +5,21 @@
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
+const { assembleLocalizer } = require("./构建汉化.js");
 const DEFAULT_PAYLOAD = path.resolve(__dirname, "..", "..", "payload", "zh-localize.js");
 const PUBLIC_API_ANCHOR = "  window.__POSTMAN_ZH_LOCALIZER__ = {";
 const DICTIONARY_NAMES = ["EXACT", "PHRASES", "RULES", "I18N_TERMS", "EDITABLE_EXACT", "MENU_ITEM_EXACT"];
 
-function loadPayload({ source, payloadPath = DEFAULT_PAYLOAD, timeoutMs = 10000 } = {}) {
-  const code = source === undefined ? fs.readFileSync(payloadPath, "utf8") : source;
+function loadPayload({ source, payloadPath, timeoutMs = 10000 } = {}) {
+  const code = source === undefined ? (payloadPath ? fs.readFileSync(payloadPath, "utf8") : assembleLocalizer()) : source;
   if (typeof code !== "string") throw new TypeError("汉化主体源码必须是字符串。");
   const at = code.indexOf(PUBLIC_API_ANCHOR);
   if (at < 0 || code.indexOf(PUBLIC_API_ANCHOR, at + PUBLIC_API_ANCHOR.length) >= 0) {
     throw new Error("汉化主体的公开接口锚点缺失或重复。");
   }
   const inspection = "  window.__POSTMAN_ZH_INSPECTION__ = { dictionaries: { " +
-    DICTIONARY_NAMES.join(", ") + " }, normalize: normalize };\n";
+    DICTIONARY_NAMES.join(", ") + " }, normalize: normalize, " +
+    "looksHalfTranslated: typeof looksHalfTranslated === 'function' ? looksHalfTranslated : null };\n";
   const sandbox = {
     console: { log() {}, warn() {}, error() {} },
     // 不启动 DOM、真实计时器，不暴露 require、文件、进程或网络。
@@ -31,7 +33,7 @@ function loadPayload({ source, payloadPath = DEFAULT_PAYLOAD, timeoutMs = 10000 
   sandbox.window = sandbox;
   const context = vm.createContext(sandbox, { codeGeneration: { strings: false, wasm: false } });
   vm.runInContext(code.slice(0, at) + inspection + code.slice(at), context, {
-    filename: payloadPath, timeout: timeoutMs
+    filename: payloadPath || DEFAULT_PAYLOAD, timeout: timeoutMs
   });
   const localizer = sandbox.__POSTMAN_ZH_LOCALIZER__;
   const inspected = sandbox.__POSTMAN_ZH_INSPECTION__;

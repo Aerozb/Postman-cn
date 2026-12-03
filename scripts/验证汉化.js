@@ -2,6 +2,7 @@
 "use strict";
 
 const fs = require("fs");
+const { verifyInstalledBuild } = require("./lib/安装产物.js");
 const path = require("path");
 const { execFileSync } = require("child_process");
 const { fileURLToPath } = require("url");
@@ -18,15 +19,15 @@ const UPDATE_PATCH_MARKERS = [
   "postman-zh:update-guard",
   "__postmanZhUpdateGuard",
   "postman-zh:updates:get",
-  'p("checkForUpdates"',
-  'p("quitAndInstall"',
+  "__postmanZhUpdatesAllowed",
+  "postman-zh:updates:set",
   "updates disabled by postman-zh",
   "update restart blocked by postman-zh"
 ];
 const EXTERNAL_URL_PATCH_MARKERS = [
   "postmanZhPatchOpenExternalQuotes",
   "__postmanZhOpenExternalPatched",
-  "openExternal=function"
+  "__postmanZhNormalizeExternalUrl"
 ];
 const MAIN_MENU_PATCH_MARKERS = [
   "postmanZhLocalizeMenuTemplate",
@@ -729,6 +730,7 @@ async function main() {
   const target = await waitForPostmanTarget(port, timeoutMs);
   const postmanDirResolution = resolvePostmanDir(explicitPostmanDir, target.url, port);
   const postmanDir = postmanDirResolution.dir;
+  verifyInstalledBuild(path.join(postmanDir, "resources", "app.asar"));
   const cdp = await connectCdp(target.webSocketDebuggerUrl);
   try {
     await cdp.send("Runtime.enable");

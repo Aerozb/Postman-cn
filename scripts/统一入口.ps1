@@ -22,6 +22,7 @@ $internalRoot = Join-Path $PSScriptRoot 'internal'
 $dataRoot = Join-Path $PSScriptRoot 'data'
 $maintenanceRoot = Join-Path $PSScriptRoot 'maintenance'
 . (Join-Path $PSScriptRoot 'lib\查找Postman.ps1')
+. (Join-Path $PSScriptRoot 'lib\更新偏好.ps1')
 Set-Location -LiteralPath $repoRoot
 
 try {
@@ -60,81 +61,6 @@ function Stop-WithCode {
 # 调用时读它，Postman「设置 > 更新」页里的开关经 IPC 写它。这里是应用起不来、
 # 或想在命令行里直接改时的兜底入口。
 # 注意必须写成无 BOM：守卫用 JSON.parse 读，BOM 会让解析失败并静默退回“已关闭”。
-function Get-UpdatePreferencePath {
-  if (-not $env:APPDATA) {
-    throw '找不到 APPDATA 目录，无法定位自动更新开关配置。'
-  }
-  return Join-Path (Join-Path $env:APPDATA 'Postman') 'postman-zh-updates.json'
-}
-
-function Get-UpdatePreference {
-  param([string]$Path)
-
-  if (-not (Test-Path -LiteralPath $Path)) { return $false }
-  try {
-    return [bool]((Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json).enabled)
-  } catch {
-    return $false
-  }
-}
-
-function Set-UpdatePreference {
-  param([string]$Path, [bool]$Enabled)
-
-  $dir = Split-Path -Parent $Path
-  if (-not (Test-Path -LiteralPath $dir)) {
-    New-Item -ItemType Directory -Path $dir -Force | Out-Null
-  }
-  $json = if ($Enabled) { '{"enabled":true}' } else { '{"enabled":false}' }
-  [System.IO.File]::WriteAllText($Path, $json, (New-Object System.Text.UTF8Encoding $false))
-}
-
-# 汉化版本检查的偏好文件。和上面那个是两回事：
-#   上面那个管 Postman 官方升级，**不存在即关闭**（拦截才是安全默认值）；
-#   这个只查本汉化包 GitHub 有没有新版，**不存在即开启**，只提示不下载。
-# 主进程实现在 payload\zh-version-check-main.js，「设置 > 更新」页的开关经 IPC 写它。
-# 同样必须无 BOM：那边用 JSON.parse 读。
-function Get-ZhUpdatePreferencePath {
-  if (-not $env:APPDATA) {
-    throw '找不到 APPDATA 目录，无法定位汉化版本检查配置。'
-  }
-  return Join-Path (Join-Path $env:APPDATA 'Postman') 'postman-zh-version-check.json'
-}
-
-function Get-ZhUpdatePreference {
-  param([string]$Path)
-
-  # 文件不存在 = 默认开启
-  if (-not (Test-Path -LiteralPath $Path)) { return $true }
-  try {
-    $raw = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
-    # 只有显式写了 false 才算关闭，与主进程侧 raw.enabled !== false 保持一致
-    return ($raw.enabled -ne $false)
-  } catch {
-    return $true
-  }
-}
-
-function Set-ZhUpdatePreference {
-  param([string]$Path, [bool]$Enabled)
-
-  $dir = Split-Path -Parent $Path
-  if (-not (Test-Path -LiteralPath $dir)) {
-    New-Item -ItemType Directory -Path $dir -Force | Out-Null
-  }
-  # 保留 dismissedTag：用户点过「不再提示此版本」的记忆不该被命令行清掉
-  $dismissed = ''
-  if (Test-Path -LiteralPath $Path) {
-    try {
-      $existing = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
-      if ($existing.dismissedTag) { $dismissed = [string]$existing.dismissedTag }
-    } catch { }
-  }
-  $payload = [ordered]@{ enabled = $Enabled; dismissedTag = $dismissed }
-  $json = $payload | ConvertTo-Json -Compress
-  [System.IO.File]::WriteAllText($Path, $json, (New-Object System.Text.UTF8Encoding $false))
-}
-
 function Assert-NodeRuntime {
   $node = Get-Command node -ErrorAction SilentlyContinue
   if (-not $node) {
@@ -209,10 +135,15 @@ function Invoke-ZhUpdateCheck {
   Assert-NodeRuntime
   $checkScript = Join-Path $repoRoot 'payload\zh-version-check-main.js'
   if (-not (Test-Path -LiteralPath $checkScript)) { throw '找不到汉化版本检查脚本。' }
+  $installedDir = Find-InstalledPostmanAppDir -RepoRoot $repoRoot -IncludeRunning -IncludeRemembered
+  if (-not $installedDir -or (Split-Path -Leaf $installedDir) -notmatch '^app-(\d+(?:\.\d+){1,3})$') {
+    throw '找不到可用于版本检查的 Postman 安装目录。'
+  }
+  $installedVersion = $Matches[1]
   # 复用主进程实现；临时调用器仅打印状态，最终收尾前先执行 finally 清理。
   $inline = @'
 const m = require(process.argv[2]);
-m.check(true).then((r) => {
+m.check(true, process.argv[3]).then((r) => {
   if (r.status === 'disabled') { console.log('汉化版本检查已关闭。先运行 zh-updates on 再查。'); return; }
   if (r.status === 'error') {
     if (/rate limited/.test(r.detail || '')) { console.log('GitHub 接口访问次数暂时用尽，过一会儿会自动恢复。'); }
@@ -245,7 +176,7 @@ m.check(true).then((r) => {
   $tmp = Join-Path $env:TEMP ("postman-zh-check-{0}.js" -f ([guid]::NewGuid().ToString('N')))
   try {
     [System.IO.File]::WriteAllText($tmp, $inline, (New-Object System.Text.UTF8Encoding $false))
-    return (Invoke-NodeScript $tmp @($checkScript))
+    return (Invoke-NodeScript $tmp @($checkScript, $installedVersion))
   } finally {
     Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
   }
@@ -266,6 +197,7 @@ Postman 中文汉化工具
   verify        只验证当前 Postman 汉化状态；加 --details 查看完整诊断
                 使用 install -KeepUpdates 安装的实例，请用 verify -KeepUpdates 验证
   test          运行离线隔离回归；加 --details 查看分项，不启动 Postman、不连接网络
+  build         从 payload/src 构建汉化产物；--check 只检查产物是否与源码一致
   start         启动 Postman 并等待 CDP 调试端口
                 -UserDataDir <目录> 使用独立 Postman 数据目录（汉化偏好仍由 APPDATA 定位）
   download      查询并下载官方最新版，校验完整包后准备版本目录
@@ -273,6 +205,8 @@ Postman 中文汉化工具
   stop          彻底关闭 Postman 进程
   fix-browser   修复系统浏览器 URL 参数引号
   merge         合并 _generated/trans-*.json 译文；加 --check 只检查、不写入
+  compare       离线对比 Git 基线与工作区译文（默认 HEAD），报告写入 _generated
+                --baseline <引用>；--corpus <已展开原文 JSON 数组>；--report <文件名>；--details
   publish       调用维护者发布脚本
   stats         查看 GitHub 项目数据（Star、下载量、访问来源、热门页面）；加 --full 看完整 14 天逐日
   help          显示本帮助
@@ -288,6 +222,7 @@ Postman 中文汉化工具
 旧版本清理：
   菜单 1 / 直接回车：安装验证成功后自动清理旧 app-*、旧 nupkg，并精简 RELEASES。
   命令行 install 默认保留旧版本；需要清理时加 -CleanOldVersions。
+  清理必须通过本轮运行验证；-NoRestart / -NoVerify 会跳过清理。
   保留当前版本及其英文原版备份；安装或验证失败时跳过旧版清理。
 
 自动更新开关：
@@ -306,6 +241,7 @@ Postman 中文汉化工具
   .\postman-zh.bat zh-updates check  刷新一小时普通缓存，立即查一次（保留限额退避）
 
 发布预检：
+  自动提交和推送要求当前分支为 main；发布前确认目标提交已在 GitHub 上。
   .\postman-zh.bat publish -CheckOnly  实际核验 GitHub 登录、仓库权限和发布环境，不推送或上传
   .\postman-zh.bat publish -TestOnly   只跑隔离回归，不连接 GitHub，不读取凭据
   网络异常与登录失效分别提示；未设置代理环境变量时沿用 Windows 已启用的静态代理。
@@ -487,14 +423,14 @@ function Show-Menu {
 function Invoke-SelectedCommand {
   param([string]$Command, [string[]]$RemainingArguments = @())
 
-  $validCommands = @('install', 'restore', 'updates', 'zh-updates', 'verify', 'test', 'start', 'stop', 'download', 'fix-browser', 'merge', 'publish', 'stats', 'help')
+  $validCommands = @('install', 'restore', 'updates', 'zh-updates', 'verify', 'test', 'build', 'start', 'stop', 'download', 'fix-browser', 'merge', 'compare', 'publish', 'stats', 'help')
   if ($validCommands -notcontains $Command) {
     Write-Host "未知命令：$Command"
     Write-Host "请运行 .\postman-zh.bat help 查看可用命令。"
     return 2
   }
 
-  $nodeCommands = @('install', 'verify', 'test', 'merge', 'stats')
+  $nodeCommands = @('install', 'verify', 'test', 'build', 'merge', 'compare', 'stats')
   if ($nodeCommands -contains $Command) {
     Assert-NodeRuntime
   }
@@ -639,6 +575,14 @@ function Invoke-SelectedCommand {
 
     'merge' {
       return (Invoke-NodeScript (Join-Path $dataRoot '合并译文.js') @($RemainingArguments))
+    }
+
+    'compare' {
+      return (Invoke-NodeScript (Join-Path $dataRoot '对比译文.js') @($RemainingArguments))
+    }
+
+    'build' {
+      return (Invoke-NodeScript (Join-Path $dataRoot '构建汉化.js') @($RemainingArguments))
     }
 
     'publish' {

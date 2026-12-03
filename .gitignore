@@ -24,3 +24,10 @@ __pycache__/
 # 一次性排查脚本/中间产物（本地生成，不入库）
 tmp-*
 _missing-list.txt
+
+# payload/src 是可编辑源码；部署文件由统一入口自动构建。
+/payload/zh-localize.js
+/payload/zh-native-menu.js
+/payload/zh-update-guard.js
+/payload/zh-external-url.js
+/payload/zh-build.json

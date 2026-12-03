@@ -2,6 +2,7 @@
 # 不执行发布脚本主体，不接触凭据，也不发送真实网络请求。
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../lib/ASAR元数据.ps1')
+. (Join-Path $PSScriptRoot '../lib/系统代理.ps1')
 $source = Join-Path $PSScriptRoot '发布中文版.ps1'
 $tokens = $null
 $parseErrors = $null
@@ -10,8 +11,8 @@ if ($parseErrors.Count) { throw '发布脚本语法检查失败。' }
 $functionNames = @(
   'Get-GitHubFailureKind', 'Get-GitHubFailureMessage', 'Invoke-GitHubRead',
   'Read-GitHubJson', 'Get-PublishGitHubIdentity', 'Get-PublishGitHubRepository',
-  'Get-PublishSystemProxy', 'Initialize-PublishNetwork',
-  'Read-PublishAsarPackage', 'Get-PublishVersion'
+  'Initialize-PublishNetwork',
+  'Read-PublishAsarPackage', 'Get-PublishVersion', 'Assert-PublishMainBranch', 'Get-PublishReleaseCommit'
 )
 foreach ($name in $functionNames) {
   $definition = $ast.Find({ param($node)
@@ -214,20 +215,20 @@ foreach ($push in @('false', '"true"', 'null')) {
 Set-Responses @(@{Code=1; Out='EOF'}, @{Code=1; Out='EOF'}, @{Code=1; Out='EOF'})
 Assert-Throws { Get-PublishGitHubRepository } '连接异常' '仓库查询失败不静默跳过'
 
-$proxy = Get-PublishSystemProxy (New-ProxySettings '127.0.0.1:7897')
+$proxy = ConvertFrom-WindowsProxy (New-ProxySettings '127.0.0.1:7897')
 Assert-True ($proxy.Https -eq 'http://127.0.0.1:7897' -and $proxy.Http -eq $proxy.Https) '单地址系统代理'
 Assert-True ($proxy.NoProxy -eq 'localhost,127.0.0.1,::1,*.example.invalid') '继承代理排除表'
-$proxy = Get-PublishSystemProxy (New-ProxySettings 'http=127.0.0.1:8000; https=127.0.0.1:9000')
+$proxy = ConvertFrom-WindowsProxy (New-ProxySettings 'http=127.0.0.1:8000; https=127.0.0.1:9000')
 Assert-True ($proxy.Https -eq 'http://127.0.0.1:9000' -and $proxy.Http -eq 'http://127.0.0.1:8000') '按协议系统代理'
-$proxy = Get-PublishSystemProxy (New-ProxySettings 'https=https://proxy.example.invalid:8443')
+$proxy = ConvertFrom-WindowsProxy (New-ProxySettings 'https=https://proxy.example.invalid:8443')
 Assert-True ($proxy.Https -eq 'https://proxy.example.invalid:8443' -and -not $proxy.Http) '已有协议保持原样'
-$proxy = Get-PublishSystemProxy (New-ProxySettings '[::1]:7897')
+$proxy = ConvertFrom-WindowsProxy (New-ProxySettings '[::1]:7897')
 Assert-True (([uri]$proxy.Https).Host -eq ([uri]'http://[::1]:7897').Host -and ([uri]$proxy.Https).Port -eq 7897) 'IPv6 代理地址'
-Assert-True ($null -eq (Get-PublishSystemProxy (New-ProxySettings '127.0.0.1:7897' 0))) '关闭的系统代理不启用'
-Assert-True ($null -eq (Get-PublishSystemProxy (New-ProxySettings 'http=127.0.0.1:7897'))) '仅 HTTP 代理不扩展到 HTTPS'
-Assert-True ($null -eq (Get-PublishSystemProxy $null)) '缺少系统代理'
+Assert-True ($null -eq (ConvertFrom-WindowsProxy (New-ProxySettings '127.0.0.1:7897' 0))) '关闭的系统代理不启用'
+Assert-True ($null -eq (ConvertFrom-WindowsProxy (New-ProxySettings 'http=127.0.0.1:7897'))) '仅 HTTP 代理不扩展到 HTTPS'
+Assert-True ($null -eq (ConvertFrom-WindowsProxy $null)) '缺少系统代理'
 foreach ($invalid in @('', 'not a proxy', 'socks5://127.0.0.1:7897', 'http://proxy.example.invalid/path', 'http://proxy.example.invalid/?query=1')) {
-  Assert-True ($null -eq (Get-PublishSystemProxy (New-ProxySettings $invalid))) '异常或未支持的代理格式'
+  Assert-True ($null -eq (ConvertFrom-WindowsProxy (New-ProxySettings $invalid))) '异常或未支持的代理格式'
 }
 
 $proxyVariables = @('HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'NO_PROXY')
@@ -257,5 +258,26 @@ try {
   Assert-True (-not $env:HTTPS_PROXY -and -not $env:HTTP_PROXY) '注册表读取失败不改网络设置'
 } finally {
   foreach ($name in $proxyVariables) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+}
+& {
+  function Invoke-Native {
+    param([Parameter(Mandatory)][string]$Exe,[string[]]$Args)
+    if ($Args -contains 'symbolic-ref') { return [pscustomobject]@{ Code=$script:BranchCode;Out=$script:BranchName } }
+    return [pscustomobject]@{ Code=0;Out=('a' * 40) }
+  }
+  function Invoke-GitHubRead { param($Arguments); return [pscustomobject]@{ Code=$script:RemoteCode;Out=$script:RemoteCommit } }
+  $script:BranchCode=0; $script:BranchName='main'
+  Assert-PublishMainBranch 'fixture'
+  Assert-True $true 'main 可自动提交发布'
+  $script:BranchName='codex/fix'
+  Assert-Throws { Assert-PublishMainBranch 'fixture' } 'main' '其他分支在提交前拒绝'
+  $script:BranchCode=1; $script:BranchName=''
+  Assert-Throws { Assert-PublishMainBranch 'fixture' } 'main' 'detached HEAD 在提交前拒绝'
+  $script:RemoteCode=0; $script:RemoteCommit='a' * 40
+  Assert-True ((Get-PublishReleaseCommit 'fixture') -ceq ('a' * 40)) '发布目标确认为 GitHub 上的同一提交'
+  $script:RemoteCommit='b' * 40
+  Assert-Throws { Get-PublishReleaseCommit 'fixture' } '保留现有 Release' 'SHA 不符不能删除现有 Release'
+  $script:RemoteCode=1
+  Assert-Throws { Get-PublishReleaseCommit 'fixture' } '保留现有 Release' '网络或提交不存在时保留 Release'
 }
 Write-Host "[Postman 汉化] 发布预检回归通过（$($script:Checks) 项）。"

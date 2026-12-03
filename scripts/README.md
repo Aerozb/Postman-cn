@@ -21,7 +21,7 @@
 | h | 完整帮助 | `help` |
 | 0 / q | 退出 | — |
 
-`test`、`zh-updates` 和 `merge` 是 CLI 专用命令，不增加菜单项。`merge` 只在补词条后并入 `_generated/trans-*.json`，属于维护者的 AI 辅助流程，普通用户用不到，故不进菜单。
+`test`、`build`、`zh-updates`、`merge` 和 `compare` 是 CLI 专用命令，不增加菜单项。`merge` 只在补词条后并入 `_generated/trans-*.json`，`compare` 用于复核翻译改动，均属于维护流程。
 
 所有涉及 Postman 目录的命令（`install`/`restore`/`start`/`verify`/`publish`）共用同一套探测：先看运行中的 Postman 进程，再依次扫 `%LOCALAPPDATA%\Postman`、`%LOCALAPPDATA%\Programs\Postman`、当前目录、本仓库及其上三层、桌面、下载目录；每个搜索根除了自身的 `app-*`，还会下降一层进入名字含 `postman` 的子目录（例如仓库与绿色版并列放在桌面时的 `Desktop\Postman\app-x.y.z`），命中多个版本取最高版本。`publish` 另有 `-PostmanRoot` 可显式指定安装根。
 
@@ -75,9 +75,15 @@
 
 启动、停止和安装共用 `internal/进程工具.ps1`：完全停止后再启动，轮询新的端口文件及页面就绪，替代固定等待。`start -NoWait` 跳过就绪等待，`-TimeoutSec` 控制等待上限。
 
+`-CleanOldVersions` 仅在本轮启动及运行验证成功后清理；`-NoRestart` 或 `-NoVerify` 会跳过清理。选中旧版本而安装根内存在更高版本时停止清理。目录、安装包与 RELEASES 按精确版本比较，未知条目保持原样。
+
 旧版回归可用 `start -PostmanDir <旧版目录> -UserDataDir <临时目录>`，透传 Postman 的 `--user-data-path` 并从该目录读取 `DevToolsActivePort`，避免旧版打开日常数据。汉化偏好仍位于 `%APPDATA%/Postman`；完整隔离时，在测试命令进程内设置临时 `APPDATA`/`LOCALAPPDATA`，并令 `UserDataDir` 为该临时 `APPDATA/Postman`。不更改用户级或系统级环境变量；只调整 `APPDATA` 不等于已隔离 Electron 的数据目录。
 
 ## 离线回归
+
+`test` 自动从 `payload/src/manifest.json` 组装源码；干净检出无需先生成文件。产物为 `payload/zh-localize.js`、`zh-native-menu.js`、`zh-update-guard.js`、`zh-external-url.js` 及 `zh-build.json`，不入 Git。构建不依赖 npm，语法校验全部通过后才原子替换产物，内容不变则不重写。
+
+需要单独构建时用 `postman-zh.bat build`；`build --check` 不写文件，只检查已有产物，缺失或过期返回非零。`install` 在停止 Postman 前自动构建，失败即停止安装。`verify` 和发布直接从源码计算期望摘要并核对包内实际文件及补丁，不信任旁边遗留的解包目录。
 
 ```powershell
 .\postman-zh.bat test
@@ -89,6 +95,26 @@
 覆盖：JS/PowerShell 语法、文档链接、skill 元数据一致性、AGENTS 大小、最终词典计数/合并、固定翻译语料、数据保护与重试调度、CDP 生命周期/会话/预算、诊断脱敏与截断、版本检查、跨帧注入、命令出口、进程就绪与验证前的菜单汉化就绪轮询。存储回归确认翻译器不再读写历史漏翻记录。
 
 `runtime/翻译回归样例.js` 同时供离线测试和 `verify` 的浏览器探针使用。实机验证仍需检查实际注入、界面布局和真实动态内容，不能由离线桩替代。
+
+## 按需对比译文
+
+```powershell
+.\postman-zh.bat compare
+.\postman-zh.bat compare --baseline HEAD~1 --corpus ..\_generated\expanded-inputs.json --report translation-comparison.json
+```
+
+通过共享沙箱分别运行 Git 基线（默认 `HEAD`）与当前工作区的真实 `translate()`，逐条比较两版最终 EXACT 键的并集、固定回归原文以及可选语料。旧提交读取单文件，新提交按该提交的清单在内存中组装源码。只读本地 Git，无网络、无需 Postman，不检出旧文件或改词典；报告经公共脱敏工具写到同级 `_generated`，默认只输出中文摘要。
+
+| 参数 | 作用 |
+|---|---|
+| `--baseline <引用>` | 本地可解析的 Git 提交、分支或标签，默认 `HEAD` |
+| `--corpus <JSON路径>` | 已展开的原文字符串数组；相对路径以仓库根目录为准，支持 UTF-8 BOM |
+| `--report <文件名>` | `_generated` 下的报告文件名，默认 `translation-comparison.json` |
+| `--details` | 显示脱敏后的前后译文及基线提交 SHA |
+
+语料格式为 `["完整原文", "含 DemoName 的展开句子"]`，不接受官方嵌套 i18n 对象或译文映射；需要先按当前官方资源展开插值。工具不依赖任何历史 `_generated` 脚本。报告列出所有变化，并标记丢失中文、新增中文与新增疑似半译；后者复用当前运行时的半译判据，技术名称仍须人工复核。输出长于 600 字符时报告标记为部分结果，不宣称完整复核。
+
+对比成功返回 `0`（有差异也不自动判错），执行失败返回 `1`，参数格式错误返回 `2`。它用于审查变化，不代替 `test`、本轮新取材或实机验证；当前分支已提交的改动须显式选择改动前的基线。
 
 ## 更新开关与项目数据
 
@@ -110,7 +136,7 @@
 
 预检区分登录失效、权限、限额和网络故障。网络/5xx 只读查询最多尝试 3 次，限额和写操作不自动重试。仅在无显式代理环境变量时继承 Windows 静态 HTTP(S) 代理；已有环境变量及 NO_PROXY 优先，只作用于当前进程。PAC/SOCKS 场景通过适用的显式环境配置处理。
 
-完整发布会提交、推送和上传，`-SkipRelease` 也不是只读模式。执行前核对工作区及产物，详见 [升级与发布](../docs/升级与发布.md)。
+完整发布会提交、推送和上传，`-SkipRelease` 也不是只读模式。自动提交与推送要求当前在 `main`；其他分支需先合并，或用 `-SkipPush` 发布已上传的提交。删除旧 Release 前会向目标 GitHub 仓库确认当前提交存在。执行前核对工作区及产物，详见 [升级与发布](../docs/升级与发布.md)。
 
 绿色版压缩包内的根目录固定叫 `Postman`（不带版本号），解压即得干净的 `Postman\` 文件夹，进去直接运行 `Postman.exe`；下载资产文件名仍保留版本号（`Postman-cn-<版本>-win64.zip`）。
 
@@ -126,6 +152,9 @@
 | `运行回归.js` | Node 回归总入口 |
 | `lib/CDP客户端.js` | WebSocket 生命周期、会话、事件、超时与预算 |
 | `lib/汉化沙箱.js` | 只读执行内存 payload，提供真实翻译和最终词典 |
+| `lib/构建汉化.js` | 清单组装、测试内存钩子、确定性产物和构建摘要 |
+| `lib/安装产物.js` | 从实际 asar 读取摘要、校验文件和主进程补丁 |
+| `lib/系统代理.ps1`、`更新偏好.ps1` | 下载/发布代理解析、CLI 偏好原子保存 |
 | `lib/诊断输出.js` | 定点诊断的路径约束、脱敏、报告与截图写入 |
 | `lib/ASAR元数据.ps1` | 下载与发布共用的只读 asar 包元数据解析 |
 | `lib/官方下载.ps1`、`internal/下载最新版.ps1` | 官方版本链、完整包下载校验及安装衔接 |
@@ -133,7 +162,7 @@
 | `internal/进程工具.ps1` | 停止、后台启动、端口/页面就绪 |
 | `internal/启动程序.ps1`、`关闭程序.ps1` | 共用进程能力的命令封装 |
 | `internal/修复浏览器链接.ps1` | 显式修复系统 URL 处理器引号 |
-| `data/` | 合并译文、统计最终词条 |
+| `data/` | 合并译文、统计最终词条、离线对比真实译文 |
 | `runtime/` | 共享翻译样例和离线回归 |
 | `验证汉化.js` | 已安装实例的翻译、DOM、菜单与补丁验证 |
 | `maintenance/` | 发布、GitHub 数据、入口进程与发布预检测试 |

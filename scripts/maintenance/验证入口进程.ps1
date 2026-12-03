@@ -111,7 +111,7 @@ Assert-Test ($entryParameters -contains 'UserDataDir') '入口支持显式独立
     return $script:Fixture.Exits[0]
   }
 
-  $children = @('install', 'restore', 'verify', 'start', 'stop', 'download', 'fix-browser', 'merge', 'publish', 'stats', 'test')
+  $children = @('install', 'restore', 'verify', 'start', 'stop', 'download', 'fix-browser', 'merge', 'compare', 'build', 'publish', 'stats', 'test')
   foreach ($name in $children) {
     foreach ($code in @(0, 1, 2)) {
       Reset-EntryFixture @($code)
@@ -198,6 +198,10 @@ Assert-Test ($entryParameters -contains 'UserDataDir') '入口支持显式独立
   Reset-EntryFixture
   [void](Invoke-EntryFixture 'merge' @('--check'))
   Assert-Test (($script:Fixture.Calls[0].Arguments -join '|') -eq '--check') '合并检查参数透传'
+  Reset-EntryFixture
+  $compareArguments = @('--baseline', 'HEAD~1', '--corpus', '..\_generated\corpus with spaces.json', '--report', 'comparison.json', '--details')
+  [void](Invoke-EntryFixture 'compare' $compareArguments)
+  Assert-Test ((Split-Path -Leaf $script:Fixture.Calls[0].Path) -eq '对比译文.js' -and ($script:Fixture.Calls[0].Arguments -join '|') -eq ($compareArguments -join '|')) '对比基线、含空格语料路径与输出参数原样透传'
   $NoRestart = $false; $NoVerify = $false; $NoWait = $false; $UserDataDir = ''; $KeepUpdates = $false
   Reset-EntryFixture
   [void](Invoke-EntryFixture 'download' @('-CheckOnly', '--details'))
@@ -569,6 +573,117 @@ Assert-Test ($null -ne $restartBlock) '安装重启使用共享调试启动器'
     Assert-TestThrows { Remove-InstallArtifacts -PatchedAsar $backup -AppAsar (Join-Path $app 'resources\app.asar') } '清理目标' '清理拒绝把英文备份当成汉化暂存归档'
   } finally {
     if (Test-Path -LiteralPath $fixtureRoot) { Remove-Item -LiteralPath $fixtureRoot -Recurse -Force }
+  }
+}
+
+& {
+  $repoRoot = Split-Path -Parent $scriptsRoot
+  function Assert-NodeRuntime {}
+  function Find-InstalledPostmanAppDir { param($RepoRoot,[switch]$IncludeRunning,[switch]$IncludeRemembered); return 'C:\fixture\Postman\app-12.38.30' }
+  function Invoke-NodeScript {
+    param($ScriptPath,[string[]]$Arguments)
+    Assert-Test ($Arguments.Count -eq 2 -and $Arguments[1] -ceq '12.38.30') 'CLI 版本检查传递公共探测版本'
+    Assert-Test ([IO.File]::ReadAllText($ScriptPath).Contains('m.check(true, process.argv[3])')) 'CLI 调用模块的显式版本入口'
+    return 0
+  }
+  Assert-Test ((Invoke-ZhUpdateCheck) -eq 0) '桌面仓库版本检查不依赖上三级目录'
+}
+
+# 清理门与版本筛选都运行真实代码，删除和目录内容仅用内存边界。
+& {
+  $definition = $installerAst.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq 'Remove-OldPostmanVersions' }
+  . ([scriptblock]::Create($definition.Extent.Text))
+  function Write-Step { param($Message) }
+  function Test-Path { param($LiteralPath); return $true }
+  function Get-ChildItem {
+    param($LiteralPath, [switch]$Directory, [switch]$File, $Filter, $ErrorAction)
+    $names = if ($Directory) { $script:VersionDirs } else { $script:PackageFiles }
+    foreach ($name in $names) { [pscustomobject]@{ Name=$name;FullName=(Join-Path $LiteralPath $name) } }
+  }
+  function Remove-Item { param($LiteralPath,[switch]$Recurse,[switch]$Force); $script:RemovedVersions.Add((Split-Path -Leaf $LiteralPath)) }
+  function Get-Content { param($LiteralPath); return $script:ReleaseLines }
+  function Set-Content { param($LiteralPath,$Value,$Encoding); $script:KeptReleases=@($Value) }
+  $script:RemovedVersions = New-Object 'System.Collections.Generic.List[string]'
+  $script:VersionDirs = @('app-12.38.3','app-12.38.4')
+  $script:PackageFiles = @('Postman-x64-12.38.3-full.nupkg','Postman-x64-12.38.30-full.nupkg','other.nupkg')
+  $script:ReleaseLines = @($script:PackageFiles | ForEach-Object { "ABC $_ 10" })
+  $target = 'C:\fixture\Postman\app-12.38.3'
+  Assert-TestThrows { Remove-OldPostmanVersions $target } '运行验证' '未验证不能清理'
+  Assert-TestThrows { Remove-OldPostmanVersions $target $true } '更高' '旧目标不能删除更高版本'
+  Assert-Test ($script:RemovedVersions.Count -eq 0) '清理预检失败无任何删除'
+  $target = 'C:\fixture\Postman\app-12.38.30'
+  $script:VersionDirs = @('app-12.38.3','app-12.38.30','app-custom')
+  Remove-OldPostmanVersions $target $true
+  Assert-Test (($script:RemovedVersions -join '|') -eq 'app-12.38.3|Postman-x64-12.38.3-full.nupkg') '按精确版本删除旧目录与包，保留未知内容'
+  Assert-Test (($script:KeptReleases -join '|') -eq 'ABC Postman-x64-12.38.30-full.nupkg 10|ABC other.nupkg 10') '清单按精确版本筛选，不用子串匹配'
+  $script:ReleaseLines = @('ABC Postman-x64-12.38.3-full.nupkg 10')
+  Remove-OldPostmanVersions $target $true
+  Assert-Test ($script:KeptReleases.Count -eq 0) '没有保留条目时清空清单，不残留已删除包的记录'
+  $cleanupGate = $installerAst.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.IfStatementAst] -and $_.Clauses[0].Item1.Extent.Text -eq '$CleanOldVersions' }
+  foreach ($runtimeVerified in @($false,$true)) {
+    $script:RemovedVersions.Clear(); $CleanOldVersions=$true; $appDir=$target
+    & ([scriptblock]::Create($cleanupGate.Extent.Text))
+    Assert-Test (($script:RemovedVersions.Count -gt 0) -eq $runtimeVerified) "清理收尾服从运行验证结果 $runtimeVerified"
+  }
+}
+
+# 实际运行 Node 子进程，以离线 npx 入口记录参数，覆盖 cmd 元字符和中文。
+& {
+  $definition = $installerAst.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq 'Invoke-Asar' }
+  . ([scriptblock]::Create($definition.Extent.Text))
+  $realNode = Get-Command node -ErrorAction Stop
+  $fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('postman-zh-asar-args-' + [guid]::NewGuid().ToString('N'))
+  $bin = Join-Path $fixtureRoot 'node_modules\npm\bin'
+  [void][IO.Directory]::CreateDirectory($bin)
+  [IO.File]::WriteAllText((Join-Path $bin 'npx-cli.js'), 'require("fs").writeFileSync(process.argv[5], JSON.stringify(process.argv.slice(6)));')
+  function Get-Command {
+    param($Name,$ErrorAction)
+    if ($Name -eq 'node') { return $realNode }
+    return [pscustomobject]@{ Source=(Join-Path $fixtureRoot 'npx.cmd') }
+  }
+  try {
+    $capture = Join-Path $fixtureRoot 'args.json'
+    $expected = @('C:\Apps\R&D\%TEMP%\中文 (x)!\app.asar','C:\path with spaces\end\')
+    Invoke-Asar (@('fixture',$capture) + $expected)
+    $actual = [IO.File]::ReadAllText($capture) | ConvertFrom-Json
+    Assert-Test (($actual -join '|') -ceq ($expected -join '|')) 'asar 参数无 shell 展开或拆分'
+  } finally {
+    if ([IO.Path]::GetFullPath($fixtureRoot).StartsWith([IO.Path]::GetFullPath([IO.Path]::GetTempPath()),[StringComparison]::OrdinalIgnoreCase) -and (Split-Path -Leaf $fixtureRoot) -like 'postman-zh-asar-args-*') {
+      Remove-Item -LiteralPath $fixtureRoot -Recurse -Force
+    }
+  }
+}
+
+. (Join-Path $scriptsRoot 'lib/更新偏好.ps1')
+& {
+  $directory = Join-Path ([IO.Path]::GetTempPath()) ('postman-zh-prefs-' + [guid]::NewGuid().ToString('N'))
+  [void][IO.Directory]::CreateDirectory($directory)
+  $official = Join-Path $directory 'official.json'
+  $localization = Join-Path $directory 'localization.json'
+  try {
+    Assert-Test (-not (Get-UpdatePreference $official) -and (Get-ZhUpdatePreference $localization)) '两种偏好缺失时默认值独立'
+    Set-UpdatePreference $official $true
+    Assert-Test (Get-UpdatePreference $official) '官方开关写后回读'
+    [IO.File]::WriteAllText($localization, '{"enabled":true,"dismissedTag":"v12.1.0","installedAt":"fixture","extra":{"keep":1}}')
+    Set-ZhUpdatePreference $localization $false
+    $saved = Read-UpdatePreferenceJson $localization
+    Assert-Test (-not (Get-ZhUpdatePreference $localization) -and $saved.dismissedTag -eq 'v12.1.0' -and $saved.installedAt -eq 'fixture' -and $saved.extra.keep -eq 1) '汉化开关原子写入保留其他偏好'
+    $bytes = [IO.File]::ReadAllBytes($localization)
+    Assert-Test ($bytes[0] -eq 123) '偏好文件无 BOM，可由 JSON.parse 读取'
+    $before = [IO.File]::ReadAllText($official)
+    $lock = [IO.File]::Open($official, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try { Assert-TestThrows { Set-UpdatePreference $official $false } '.' '替换失败向上传播' }
+    finally { $lock.Dispose() }
+    Assert-Test ([IO.File]::ReadAllText($official) -ceq $before) '替换失败保留旧偏好'
+    Assert-Test (@(Get-ChildItem -LiteralPath $directory -Filter '*.tmp-*').Count -eq 0) '保存失败清理自己的临时文件'
+    foreach ($text in @('{"enabled":"false"}', '{"enabled":1}', 'invalid')) {
+      [IO.File]::WriteAllText($official, $text); [IO.File]::WriteAllText($localization, $text)
+      Assert-Test (-not (Get-UpdatePreference $official) -and (Get-ZhUpdatePreference $localization)) '非布尔偏好与主进程默认行为一致'
+    }
+  } finally {
+    if ([IO.Path]::GetFullPath($directory).StartsWith([IO.Path]::GetFullPath([IO.Path]::GetTempPath()), [StringComparison]::OrdinalIgnoreCase) -and (Split-Path -Leaf $directory) -like 'postman-zh-prefs-*') {
+      Remove-Item -LiteralPath $directory -Recurse -Force
+    }
   }
 }
 

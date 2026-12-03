@@ -3,11 +3,10 @@
 // 运行真实 payload；仅将最后的自动启动换成测试钩子。DOM、Observer 和时钟均在内存中，
 // 不加载 Electron、不读用户数据、不注册真实计时器。公开 localizer 仅 run、translate、walk。
 const assert = require("assert/strict");
-const fs = require("fs");
-const path = require("path");
 const vm = require("vm");
+const { assembleLocalizer } = require("../lib/构建汉化.js");
 
-function fixture(source) {
+function fixture() {
   let now = 0;
   let serial = 0;
   let registrations = 0;
@@ -93,6 +92,15 @@ function fixture(source) {
       adopt(child);
       this.childNodes.push(child);
       record({ type: "childList", target: this, addedNodes: [child], removedNodes: [] });
+      return child;
+    }
+    insertBefore(child, reference) {
+      if (reference === null) return this.appendChild(child);
+      assert.ok(this.childNodes.includes(reference));
+      if (child.parentNode) child.parentNode.removeChild(child);
+      this.appendChild(child);
+      this.childNodes.splice(this.childNodes.indexOf(child), 1);
+      this.childNodes.splice(this.childNodes.indexOf(reference), 0, child);
       return child;
     }
     removeChild(child) {
@@ -192,19 +200,17 @@ function fixture(source) {
     NodeFilter: { SHOW_TEXT: 4, SHOW_ELEMENT: 1, FILTER_REJECT: 2, FILTER_ACCEPT: 1, FILTER_SKIP: 3 },
     Date: ClockDate, setTimeout, clearTimeout, navigator: {}, console
   });
-  const boot = source.lastIndexOf("\n  installShadowRootLocalization();");
-  assert.ok(boot > source.indexOf("window.__POSTMAN_ZH_LOCALIZER__ ="));
-  vm.runInContext(source.slice(0, boot) + `
+  vm.runInContext(assembleLocalizer({ bootstrap: false, inspection: `
     globalThis.fixtureApi = {
       handleMutations, observe, forceGlobalSearchSpecialText, forceRequestTypeSpecialText,
       fixForceCloseConfirmParagraphs, fixCompositeTextBlocks, fixPerformanceCompositeText,
       canTranslateTextNode, canTranslateAttributes, canRewriteCompositeText,
-      patchLocale,
+      patchLocale, findUpdateToggleSlot, removeStrayUpdatePanels,
       translateEditableValues, patchEditableValueSetters, installEditableValueListeners, installShadowRootLocalization,
       scheduleEditableValueSweep, scheduleWalkRetries, createTranslationPhase, scheduleTranslationPhase,
       walkRetryPhases, editableValueSweepPhase
     };
-  })();`, context, { filename: "zh-localize-runtime-fixture.js", timeout: 10000 });
+  ` }), context, { filename: "zh-localize-runtime-fixture.js", timeout: 10000 });
   const api = context.fixtureApi;
   const localizer = context.window.__POSTMAN_ZH_LOCALIZER__;
   const flushMutations = () => {
@@ -239,13 +245,33 @@ function fixture(source) {
 }
 
 async function runLocalizationRuntimeTests() {
-  const source = fs.readFileSync(path.join(__dirname, "../../payload/zh-localize.js"), "utf8").replace(/\r\n/g, "\n");
   let passed = 0;
   const failures = [];
-  const test = (name, fn) => { try { fn(fixture(source)); passed++; } catch (error) { failures.push({ name, error: error.message }); } };
+  const test = (name, fn) => { try { fn(fixture()); passed++; } catch (error) { failures.push({ name, error: error.message }); } };
 
   test("公开接口仅保留 run、translate、walk", r => {
     assert.deepEqual(Object.keys(r.localizer).sort(), ["run", "translate", "walk"]);
+  });
+  test("新版更新按钮恢复面板定位，隐藏页签仍清理且不点击官方更新", r => {
+    for (const modern of [false, true]) {
+      const pane = r.el("div"); pane.className = "settings-tab-contents";
+      const block = r.el("div", "", pane);
+      const button = r.el("button", "安装更新", block);
+      if (modern) button.setAttribute("data-testid", "settings-update-install-update-button");
+      else button.className = "update-downloaded__button";
+      button.offsetParent = block;
+      button.getBoundingClientRect = () => ({ width: 100, height: 30 });
+      let clicks = 0; button.addEventListener("click", () => { clicks++; });
+      const slot = r.api.findUpdateToggleSlot(r.document);
+      assert.equal(slot.parent, pane); assert.equal(slot.before, null);
+      const controls = r.el("div", "", pane); controls.id = "postman-zh-update-controls";
+      assert.equal(r.api.removeStrayUpdatePanels(), false);
+      button.offsetParent = null;
+      assert.equal(r.api.findUpdateToggleSlot(r.document), null);
+      assert.equal(r.api.removeStrayUpdatePanels(), true);
+      assert.equal(controls.parentNode, null); assert.equal(clicks, 0);
+      pane.parentNode.removeChild(pane);
+    }
   });
   test("漏翻正文、属性及异步更新不再读取或写入存储", r => {
     const before = [...r.storage];
@@ -293,6 +319,39 @@ async function runLocalizationRuntimeTests() {
     assert.equal(editor.textContent, "Selected"); assert.equal(editor.getAttribute("data-placeholder"), "已选择");
     assert.equal(input.getAttribute("placeholder"), "已选择");
   });
+  test("默认文案白名单不越过数据边界，包括 Shadow DOM 和动态修改", r => {
+    r.api.observe(); r.api.installShadowRootLocalization();
+    for (const kind of ["code", "pre", "monaco-editor", "response-body", "key-value-cell", "contenteditable"]) {
+      const parent = r.el(kind === "code" || kind === "pre" ? kind : "div");
+      if (kind === "contenteditable") parent.setAttribute("contenteditable", "true");
+      else if (!["code", "pre"].includes(kind)) parent.className = kind;
+      for (const root of [parent, r.el("div", "", parent).attachShadow({ mode: "open" })]) {
+        const text = r.el("span", "request", root);
+        r.localizer.walk(root); r.advance(700);
+        assert.equal(text.textContent, "request", kind);
+        text.textContent = "New Environment"; r.advance(700);
+        assert.equal(text.textContent, "New Environment", kind);
+      }
+    }
+    const field = r.el("textarea", "New Environment"); field.value = "New Environment";
+    r.localizer.walk(field); r.advance(700);
+    assert.equal(field.value, "新建环境");
+    assert.equal(field.textContent, "新建环境");
+  });
+  test("Observer 回流保留人工译文中的文件名和品牌", r => {
+    r.api.observe();
+    for (const [source, expected] of [
+      ["Updated workspace ID in resources.yaml", "已更新 resources.yaml 中的工作区 ID"],
+      ["Live Insights works only for REST APIs.", "Live Insights 仅支持 REST API。"]
+    ]) {
+      const label = r.el("p", source); label.setAttribute("title", source);
+      r.localizer.walk(label); r.advance(700); r.localizer.walk(label); r.flushMutations();
+      assert.equal(label.textContent, expected);
+      assert.equal(label.getAttribute("title"), expected);
+    }
+    const dynamic = r.localizer.translate("Failed to read resources.yaml: ENOENT");
+    assert.equal(r.localizer.translate(dynamic), dynamic);
+  });
   test("所有组合修补都保留代码及响应正文", r => {
     for (const kind of ["code", "pre", "response"]) {
       const wrapper = r.el("div"); const code = r.el(kind === "response" ? "div" : kind, "Explore GraphQL with Postman", wrapper);
@@ -303,6 +362,48 @@ async function runLocalizationRuntimeTests() {
       r.api.fixCompositeTextBlocks(wrapper); r.api.fixPerformanceCompositeText(wrapper);
       assert.equal(wrapper.firstChild, code); assert.match(code.textContent, /^Run all requests/);
     }
+  });
+  test("集成密钥帮助和 CLI 安装说明保留链接与重复翻译结果", r => {
+    r.api.observe();
+    const prefixes = ["Enter your PagerDuty Integration Key or", "Enter the API Key provided by Datadog or",
+      "Enter the API Key provided by New Relic or", "Enter your API key generated in Statuspage or",
+      "Enter your Statuspage API key again to change this integration, or"];
+    for (const prefix of prefixes) {
+      const label = prefix.includes("PagerDuty") ? "create new one" : "generate one here";
+      const p = r.el("p", prefix + " "); const link = r.el("a", label, p);
+      p.appendChild(r.document.createTextNode(".")); link.setAttribute("href", "https://example.test/docs");
+      let clicks = 0; link.addEventListener("click", () => { clicks++; });
+      const original = p.textContent, parts = [...p.childNodes];
+      r.localizer.walk(p); r.advance(700); r.localizer.walk(p);
+      assert.equal(p.textContent, r.localizer.translate(original));
+      assert.match(p.textContent, /[\u3400-\u9fff]/);
+      assert.deepEqual(p.childNodes, parts); assert.equal(link.getAttribute("href"), "https://example.test/docs");
+      link.dispatchEvent({ type: "click" }); assert.equal(clicks, 1);
+    }
+    for (const nested of [false, true]) {
+      const p = r.el("p"); const link = r.el("a", nested ? "" : "Install the Postman CLI", p);
+      if (nested) r.el("span", "Install the Postman CLI", link);
+      p.appendChild(r.document.createTextNode(" on the machine that runs the command."));
+      let clicks = 0; link.addEventListener("click", () => { clicks++; });
+      r.localizer.walk(p); r.advance(700); r.localizer.walk(p);
+      assert.equal(p.textContent, "在执行命令的计算机上安装 Postman CLI。");
+      assert.equal(p.childNodes[1], link); link.dispatchEvent({ type: "click" }); assert.equal(clicks, 1);
+    }
+  });
+  test("新增帮助段落修补仍保护代码、响应数据及不完整结构", r => {
+    for (const kind of ["code", "pre", "response-body", "key-value-cell", "contenteditable"]) {
+      const parent = r.el(["code", "pre"].includes(kind) ? kind : "div");
+      if (kind === "contenteditable") parent.setAttribute("contenteditable", "true"); else parent.className = kind;
+      const p = r.el("p", "Enter the API Key provided by Datadog or ", parent);
+      r.el("a", "generate one here", p); p.appendChild(r.document.createTextNode("."));
+      const cli = r.el("p", "", parent); r.el("a", "Install the Postman CLI", cli);
+      cli.appendChild(r.document.createTextNode(" on the machine that runs the command."));
+      const original = parent.textContent;
+      r.localizer.walk(parent); r.advance(700); assert.equal(parent.textContent, original);
+    }
+    const p = r.el("p", "Enter the API Key provided by Datadog or ");
+    r.el("code", "generate one here", p); p.appendChild(r.document.createTextNode("."));
+    const original = p.textContent; r.api.fixCompositeTextBlocks(p); assert.equal(p.textContent, original);
   });
   test("工作区同步说明保留分支和密钥链接及事件", r => {
     for (const target of ["repository secrets", "CI secrets", "仓库密钥", "CI 密钥"]) {

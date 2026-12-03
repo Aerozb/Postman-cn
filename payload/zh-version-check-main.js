@@ -61,13 +61,15 @@ function readPrefs() {
 
 function writePrefs(next) {
   const merged = Object.assign(readPrefs(), next);
+  const temp = PREF_FILE + ".tmp-" + process.pid + "-" + Math.random().toString(16).slice(2);
+  fs.mkdirSync(path.dirname(PREF_FILE), { recursive: true });
   try {
-    fs.mkdirSync(path.dirname(PREF_FILE), { recursive: true });
-  } catch (e) {}
-  try {
-    // 不写 BOM：主进程和 PowerShell 侧读同一个文件，BOM 会让 JSON.parse 失败
-    fs.writeFileSync(PREF_FILE, JSON.stringify(merged), "utf8");
-  } catch (e) {}
+    // 同目录替换，写入失败时保留旧偏好，并让 IPC 拒绝而非反馈假成功。
+    fs.writeFileSync(temp, JSON.stringify(merged), { encoding: "utf8", flag: "wx" });
+    fs.renameSync(temp, PREF_FILE);
+  } finally {
+    try { fs.unlinkSync(temp); } catch (_) {}
+  }
   return merged;
 }
 
@@ -162,13 +164,20 @@ function localVersion() {
 function fetchLatest() {
   return new Promise((resolve) => {
     let settled = false;
+    let deadline;
     const done = (value) => {
       if (settled) return;
       settled = true;
+      clearTimeout(deadline);
       resolve(value);
     };
 
     let req;
+    // socket timeout 只限制闲置时间；总时限还覆盖 DNS、连接和持续滴流。
+    deadline = setTimeout(() => {
+      done({ error: "timeout" });
+      try { if (req) req.destroy(); } catch (_) {}
+    }, REQUEST_TIMEOUT_MS);
     try {
       req = https.get(RELEASE_API, {
         headers: {
@@ -238,9 +247,10 @@ function withCurrentPrefs(result, local) {
 }
 
 // force=true 时刷新普通缓存（进入更新页或手动点「立即检查」）。
-async function check(force) {
+async function check(force, installedVersion) {
   const prefs = readPrefs();
-  const local = localVersion();
+  // CLI 通过公共安装目录探测传入版本；Electron 始终读取自身 asar。
+  const local = installedVersion === undefined ? localVersion() : String(installedVersion);
   const base = { enabled: prefs.enabled, localVersion: local, page: RELEASE_PAGE };
 
   if (!prefs.enabled) {

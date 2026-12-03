@@ -4,6 +4,8 @@ const assert = require("assert/strict");
 const { loadPayload } = require("../lib/汉化沙箱.js");
 const { planMerge } = require("../data/合并译文.js");
 const { countDictionaries } = require("../data/统计词条.js");
+const { compareTranslations, parseCorpus, parseArgs } = require("../data/对比译文.js");
+const { sanitizeDiagnosticReport } = require("../lib/诊断输出.js");
 const { samples, evaluateTranslations } = require("./翻译回归样例.js");
 
 const FIXTURE = String.raw`(function () {
@@ -67,6 +69,54 @@ async function runDictionaryTests() {
   test("检查钩子未扩展生产公开接口", () => {
     assert.deepEqual(Object.keys(payload.localizer).sort(), ["run", "translate", "walk"]);
     assert.equal(payload.source.includes("window.__POSTMAN_ZH_INSPECTION__"), false);
+  });
+  test("半译检查复用实际闸门且保留技术词与代码", () => {
+    assert.equal(payload.looksHalfTranslated("API 请求和 resources.yaml 文件"), false);
+    assert.equal(payload.looksHalfTranslated("还有 untranslated 文案"), true);
+    assert.equal(fixture.looksHalfTranslated, null, "兼容没有半译函数的旧基线");
+  });
+  test("对比覆盖删除键、新增键与后写覆盖，使用真实输出", () => {
+    const current = loadPayload({ source: FIXTURE.replace('"First": "初始"', '"New": "新增"').replace('"Duplicate": "后写"', '"Duplicate": "还有 untranslated 文案"') });
+    current.looksHalfTranslated = payload.looksHalfTranslated;
+    const result = compareTranslations(fixture, current, ["Duplicate", "\tDuplicate\u00a0", "Do not translate"]);
+    assert.equal(result.compared, 7);
+    assert.equal(result.changes.length, 4);
+    assert.deepEqual(result.changes.map(item => item.input), ["First", "Duplicate", "New", "\tDuplicate\u00a0"]);
+    assert.equal(result.changes[0].before, "初始");
+    assert.equal(result.changes[0].after, "First");
+    assert.equal(result.changes[0].lostChinese, true);
+    assert.equal(result.changes[1].before, "后写");
+    assert.equal(result.changes[1].newHalfTranslated, true);
+    assert.equal(result.changes[2].addedChinese, true);
+    assert.equal(result.complete, true);
+  });
+  test("相同输出不报变化，缺失半译检查不伪报完成", () => {
+    const current = { ...fixture, looksHalfTranslated: payload.looksHalfTranslated };
+    assert.deepEqual(compareTranslations(fixture, current), { compared: 4, changes: [], complete: true });
+    assert.throws(() => compareTranslations(fixture, fixture), /半译检查/);
+  });
+  test("只接受展开后的字符串语料，保留空白并兼容 BOM", () => {
+    assert.deepEqual(parseCorpus('\ufeff[" A\\u00a0", "Don’t", "A"]'), [" A\u00a0", "Don’t", "A"]);
+    for (const text of ['{}', '[{"text":"A"}]', '["A",null]', '["A",1]']) assert.throws(() => parseCorpus(text), /字符串/);
+    assert.throws(() => compareTranslations(fixture, fixture, [null]), /字符串/);
+  });
+  test("对比参数显式传递，未知、重复及缺失值立即拒绝", () => {
+    assert.deepEqual(parseArgs(["--baseline", "HEAD~1", "--corpus", "../_generated/a b.json", "--report", "compare.json", "--details"]), {
+      baseline: "HEAD~1", corpus: "../_generated/a b.json", out: "compare.json", details: true
+    });
+    for (const args of [["--unknown"], ["--baseline"], ["--corpus", "--details"], ["--report", "a", "--report", "b"]]) {
+      assert.throws(() => parseArgs(args), error => error.exitCode === 2);
+    }
+  });
+  test("对比报告脱敏所有前后文，长文本明确标记部分结果", () => {
+    const current = { ...fixture, localizer: { translate: text => text === "First" ? "中文 token=secret123 " + "文".repeat(601) : fixture.localizer.translate(text) }, looksHalfTranslated: payload.looksHalfTranslated };
+    const result = compareTranslations(fixture, current);
+    const report = sanitizeDiagnosticReport(result);
+    assert.equal(report.complete, false);
+    assert.equal(report.changes[0].textTruncated, true);
+    assert.equal(report.changes[0].after.includes("secret123"), false);
+    assert.ok(report.changes[0].after.length <= 600);
+    assert.equal(report.compared, 4);
   });
   test("离线与实机共用翻译样例", () => {
     const result = evaluateTranslations(payload.localizer, samples);

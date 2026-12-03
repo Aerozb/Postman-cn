@@ -12,7 +12,7 @@
 
 为 Windows x64 Postman Desktop 12.x 注入运行时汉化：解包原版 `resources/app.asar`，加入 payload，再打包。保留英文备份，不改用户请求、环境变量或账号数据。
 
-`payload/zh-localize.js` 是唯一词典数据源。官方 i18n 文件用于取材，并非直接替换 Postman 的语言包；实际界面仍由 DOM、属性和菜单等运行时接口翻译。请求编辑器从 `desktop.postman.com` 远程加载，文案会独立更新，按官方资源和用户截图反馈补齐。
+`payload/src/` 是可编辑的汉化源码，词典集中在 `dictionary/`，运行时在 `runtime/`，主进程补丁在 `main/`；`manifest.json` 固定组装顺序。`payload/zh-localize.js` 是自动生成的单文件产物，不编辑、不入 Git。官方 i18n 文件用于取材，并非直接替换 Postman 的语言包；实际界面仍由 DOM、属性和菜单等运行时接口翻译。请求编辑器从 `desktop.postman.com` 远程加载，文案会独立更新，按官方资源和用户截图反馈补齐。
 
 ## 2. 目录与产物
 
@@ -23,7 +23,8 @@ Postman/                         官方 Squirrel 安装根目录
     app.asar.original            对应版本的英文备份
   postman-zh-workspace/
     Postman-cn/                  本仓库
-      payload/                   汉化主体、授权 preload、版本检查、OOPIF 注入
+      payload/src/               词典、运行时与主进程补丁源码及构建清单
+      payload/                   自动构建产物、授权 preload、版本检查、OOPIF 注入
       scripts/统一入口.ps1        命令分发与唯一收尾
       scripts/lib/               CDP、离线汉化沙箱、诊断输出脱敏
       scripts/internal/          安装、启动、停止、进程工具
@@ -51,6 +52,7 @@ Windows 10/11、Postman Desktop 12.x、Node.js 22+、PowerShell 5+。asar 解包
 - 默认仅显示简洁中文摘要；`--details` 才输出完整诊断，页面数据先脱敏。
 - 菜单模式只执行一次，最终由 `Stop-WithCode` 等用户手动按回车关闭；CLI 模式直接返回退出码，不等待、不倒计时。
 - `test` 是离线回归；`verify` 检查已运行的安装实例，两者互补。改翻译或注入后执行 `install`、`verify`，并重走受影响界面。
+- `build` 确定性生成注入产物，`build --check` 只查一致性；`test`、`install` 自动构建。`verify` 和发布检查包内构建摘要及实际文件，源码改动后须重新安装，不能拿旧包验证新源码。
 - 没有固定的自动巡检、缓存扫词、页面探测或漏翻收集命令；按需诊断不应恢复成每轮必跑的全界面任务。
 - 临时 CDP 诊断复用公共客户端，报告使用 `writeDiagnosticReport`，截图使用 `writeDiagnosticScreenshot`，均来自 `scripts/lib/诊断输出.js`。截图按需显式采集，PNG 像素不做脱敏。
 - 定点检查避免发送、删除、保存用户数据，跳过原生文件选择器和更新开关；结束时清理自己创建的测试节点和临时菜单。达到诊断上限时明确标记部分结果。
@@ -78,7 +80,7 @@ Windows 10/11、Postman Desktop 12.x、Node.js 22+、PowerShell 5+。asar 解包
 2. **保留 `data-placeholder`**：它属于 `ATTRS`，富文本评论框依靠它显示占位。
 3. **两个更新开关独立**：官方更新默认关闭，偏好缺失即关闭；汉化版本检查默认开启。`-KeepUpdates` 表示不装官方更新守卫，守卫不改 `isUpdateEnabled`。定点诊断跳过 `data-postman-zh-audit-skip="true"`。改动前读 [更新守卫](./docs/更新守卫.md)。
 4. **原生菜单全局包装**：在 `main.js` prepend `Menu.buildFromTemplate` 包装器，不依赖压缩变量名；嵌入脚本的中文使用 `\u` 转义。
-5. **词典后写优先**：初始 `EXACT` 与后续 `Object.assign(EXACT, ...)` 同属精确词典；后面的人工词条优先。批量合并仍插在初始对象头部，保持该语义。
+5. **词典后写优先**：`dictionary/exact-base.js` 的初始 `EXACT` 与 `exact-overrides.js` 的后续 `Object.assign(EXACT, ...)` 同属精确词典；后面的人工词条优先。批量合并只写基础词典头部。RULES 按 priority、generated、手写后续规则的清单顺序组装，保持首个命中语义。
 6. **保留实际翻译路径**：同源 iframe 和 shadow DOM 由运行时遍历；OOPIF 由主进程 `webFrameMain.executeJavaScript` 注入同一 payload，详见 [跨站子帧汉化](./docs/跨站子帧汉化.md)。Canvas 2D 已挂接 fillText/strokeText/measureText；位图、WebGL 等绘制路径不在此覆盖范围。移除辅助探测不等于移除 DOM 监听、延迟重试或跨帧注入。
 7. **设置菜单使用真实键盘事件**：齿轮后用 `ArrowDown`、`Enter`；合成 click 对部分菜单无效。
 8. **人工复核候选**：中文里保留 RBAC、API 等技术缩写是正常译文。诊断摘要按最终脱敏后的结果计算，不把部分检查说成全部覆盖。
@@ -103,6 +105,8 @@ Windows 10/11、Postman Desktop 12.x、Node.js 22+、PowerShell 5+。asar 解包
 | `ATTRS` | 翻译属性名单 |
 
 生产环境仅公开 `window.__POSTMAN_ZH_LOCALIZER__` 的 `run`、`translate`、`walk`。离线沙箱只在内存副本读取词典，不添加生产接口，也不启动 DOM、计时器或网络。共享回归样例是测试数据，不是第二份词典。
+
+原生主进程菜单只翻 `main/menu-translations.json` 指定的键，基础译文复用词典，菜单语境差异放在该文件的 overrides；不得用普通 DOM 翻译结果直接覆盖菜单专用译文。构建工具为菜单生成 Unicode 转义，不向主进程加载 DOM 运行时。
 
 ## 8. 按任务阅读
 

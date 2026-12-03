@@ -3,7 +3,8 @@
 
 const fs = require("fs");
 const path = require("path");
-const { loadPayload, DEFAULT_PAYLOAD } = require("../lib/汉化沙箱.js");
+const { loadPayload } = require("../lib/汉化沙箱.js");
+const { ROOT, EXACT_SOURCE, readSource, assembleLocalizer, atomicWrite, build } = require("../lib/构建汉化.js");
 
 // 只按最终 EXACT 查重：包含 Object.assign 的追加词条，排除术语表及其他字典。
 // 新条目仍插在首个 EXACT 头部，维持后面的人工词条优先。
@@ -34,7 +35,8 @@ function planMerge(source, documents) {
   if (at < 0 || source.indexOf(anchor, at + anchor.length) >= 0) throw new Error("EXACT 插入锚点缺失或重复。");
   const insertAt = at + anchor.length;
   const lines = Array.from(entries, ([key, value]) => "    " + JSON.stringify(key) + ": " + JSON.stringify(value) + ",").join("\n");
-  result.source = source.slice(0, insertAt) + "\n    /* === batch-translated (auto-merged) === */\n" + lines + source.slice(insertAt);
+  result.insertion = "\n    /* === batch-translated (auto-merged) === */\n" + lines;
+  result.source = source.slice(0, insertAt) + result.insertion + source.slice(insertAt);
   // 落盘前检查语法和每条实际译文；校验失败保留原文件。
   const checked = loadPayload({ source: result.source });
   for (const [key, value] of entries) {
@@ -46,7 +48,8 @@ function planMerge(source, documents) {
 function main() {
   const genDir = path.resolve(__dirname, "..", "..", "..", "_generated");
   if (!fs.existsSync(genDir)) throw new Error("找不到译文产物目录。请先准备 _generated/trans-*.json。");
-  const source = fs.readFileSync(DEFAULT_PAYLOAD, "utf8");
+  const source = assembleLocalizer();
+  const base = readSource(EXACT_SOURCE);
   const documents = fs.readdirSync(genDir).filter(name => /^trans-.+\.json$/.test(name)).sort()
     .map(name => ({ name, data: JSON.parse(fs.readFileSync(path.join(genDir, name), "utf8")) }));
   const result = planMerge(source, documents);
@@ -59,8 +62,15 @@ function main() {
     console.log("检查完成：共读取 " + result.readTotal + " 条译文，发现 " + result.entries.size + " 条可合并的新译文；汉化主体保持原样。");
     return;
   }
-  if (fs.readFileSync(DEFAULT_PAYLOAD, "utf8") !== source) throw new Error("汉化主体在检查期间发生变化，请重新合并。");
-  fs.writeFileSync(DEFAULT_PAYLOAD, result.source, "utf8");
+  if (assembleLocalizer() !== source) throw new Error("汉化源码在检查期间发生变化，请重新合并。");
+  const anchor = "  var EXACT = {";
+  const at = base.indexOf(anchor) + anchor.length;
+  if (at < anchor.length || base.indexOf(anchor, at) >= 0) throw new Error("基础词典锚点缺失或重复。");
+  const updated = base.slice(0, at) + result.insertion + base.slice(at);
+  const assembled = assembleLocalizer({ read: name => name === EXACT_SOURCE ? updated : readSource(name) });
+  if (assembled !== result.source) throw new Error("源码合并与构建结果不一致。");
+  atomicWrite(path.join(ROOT, EXACT_SOURCE), updated);
+  build();
   console.log("共读取 " + result.readTotal + " 条译文，合并 " + result.entries.size + " 条；语法及译文回读验证通过。");
 }
 
