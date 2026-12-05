@@ -249,6 +249,30 @@ async function runLocalizationRuntimeTests() {
   const failures = [];
   const test = (name, fn) => { try { fn(fixture()); passed++; } catch (error) { failures.push({ name, error: error.message }); } };
 
+  function downloadParagraph(r, variant, options = {}) {
+    const paragraph = r.el("p", "", options.parent || r.document.body);
+    const text = value => paragraph.appendChild(r.document.createTextNode(value));
+    const inline = (tag, label) => {
+      const element = r.el(tag, "", paragraph);
+      const leafParent = options.nested ? r.el("span", "", element) : element;
+      leafParent.appendChild(r.document.createTextNode(options.translated ? r.localizer.translate(label) : label));
+      if (tag === "a") element.setAttribute("href", "https://example.test/download-" + paragraph.childNodes.length);
+      return element;
+    };
+    if (variant === "agreement") {
+      text("By downloading and using Postman, you agree to the ");
+      inline("a", "Privacy Policy"); text(" and "); inline("a", "Terms"); text(".");
+    } else {
+      inline(options.boldTag || "strong", "Not your OS?");
+      text(variant === "mac" ? " Download for Windows (" : " Download for Mac (");
+      inline("a", variant === "mac" ? "x64" : "Apple Silicon Chip"); text(", ");
+      inline("a", variant === "mac" ? "ARM64" : "Intel Chip");
+      text(variant === "linux" ? ") or Windows (" : ") or Linux (");
+      inline("a", "x64"); text(", "); inline("a", "ARM64"); text(")");
+    }
+    return paragraph;
+  }
+
   test("公开接口仅保留 run、translate、walk", r => {
     assert.deepEqual(Object.keys(r.localizer).sort(), ["run", "translate", "walk"]);
   });
@@ -404,6 +428,63 @@ async function runLocalizationRuntimeTests() {
     const p = r.el("p", "Enter the API Key provided by Datadog or ");
     r.el("code", "generate one here", p); p.appendChild(r.document.createTextNode("."));
     const original = p.textContent; r.api.fixCompositeTextBlocks(p); assert.equal(p.textContent, original);
+  });
+  test("下载页协议和平台提示保留全部内联节点、链接及点击事件", r => {
+    r.api.observe();
+    const expected = {
+      agreement: "下载并使用 Postman 即表示你同意隐私政策和条款。",
+      mac: "不是你的操作系统？下载 Windows（x64、ARM64）或 Linux（x64、ARM64）版本。",
+      windows: "不是你的操作系统？下载 Mac（Apple Silicon 芯片、Intel 芯片）或 Linux（x64、ARM64）版本。",
+      linux: "不是你的操作系统？下载 Mac（Apple Silicon 芯片、Intel 芯片）或 Windows（x64、ARM64）版本。"
+    };
+    for (const variant of Object.keys(expected)) {
+      for (const nested of [false, true]) {
+        const p = downloadParagraph(r, variant, { nested, translated: nested, boldTag: nested ? "span" : "strong" });
+        const parts = [...p.childNodes], links = [...p.querySelectorAll("a")], hrefs = links.map(link => link.getAttribute("href"));
+        let clicks = 0; links.forEach(link => link.addEventListener("click", () => { clicks++; }));
+        r.localizer.walk(p); r.advance(700);
+        assert.equal(p.textContent, expected[variant]);
+        assert.deepEqual(p.childNodes, parts); assert.deepEqual(p.querySelectorAll("a"), links);
+        assert.deepEqual(links.map(link => link.getAttribute("href")), hrefs);
+        links.forEach(link => link.dispatchEvent({ type: "click" })); assert.equal(clicks, links.length);
+        r.api.fixCompositeTextBlocks(p); assert.equal(r.flushMutations(), 0, "已译节点不能反复写入");
+        assert.equal(p.textContent, expected[variant]);
+      }
+    }
+  });
+  test("下载页提示在 React 局部还原后重新翻译并稳定", r => {
+    const p = downloadParagraph(r, "agreement", { nested: true });
+    r.api.observe(); r.localizer.walk(p); r.advance(700);
+    p.firstChild.nodeValue = "By downloading and using Postman, you agree to the ";
+    p.childNodes[1].firstChild.firstChild.nodeValue = "Privacy Policy";
+    r.flushMutations(); r.advance(700);
+    assert.equal(p.textContent, "下载并使用 Postman 即表示你同意隐私政策和条款。");
+    r.api.fixCompositeTextBlocks(p); assert.equal(r.flushMutations(), 0);
+  });
+  test("下载页组合修补保留代码、请求响应、键值及可编辑内容", r => {
+    for (const kind of ["code", "pre", "pm-code-editor", "response-body", "key-value-cell", "contenteditable"]) {
+      const parent = r.el(["code", "pre"].includes(kind) ? kind : "div");
+      if (kind === "contenteditable") parent.setAttribute("contenteditable", "true"); else parent.className = kind;
+      for (const variant of ["agreement", "mac", "windows", "linux"]) {
+        const p = downloadParagraph(r, variant, { parent, nested: true });
+        const original = p.textContent, parts = [...p.childNodes];
+        r.localizer.walk(p); r.advance(700);
+        assert.equal(p.textContent, original, kind); assert.deepEqual(p.childNodes, parts);
+      }
+    }
+  });
+  test("下载页组合修补拒绝额外文本、非链接节点和受保护后代", r => {
+    const extra = downloadParagraph(r, "agreement"); extra.appendChild(r.document.createTextNode(" Extra content."));
+    const wrong = downloadParagraph(r, "mac"); wrong.childNodes[2].tagName = "BUTTON";
+    const protectedLink = downloadParagraph(r, "windows"); protectedLink.childNodes[2].setAttribute("contenteditable", "true");
+    const changedArchitecture = downloadParagraph(r, "linux"); changedArchitecture.childNodes[6].firstChild.nodeValue = "x86";
+    const deep = downloadParagraph(r, "agreement", { nested: true });
+    const span = deep.childNodes[1].firstChild; span.textContent = ""; r.el("code", "Privacy Policy", span);
+    for (const p of [extra, wrong, protectedLink, changedArchitecture, deep]) {
+      const original = p.textContent, parts = [...p.childNodes];
+      r.api.fixCompositeTextBlocks(p);
+      assert.equal(p.textContent, original); assert.deepEqual(p.childNodes, parts);
+    }
   });
   test("工作区同步说明保留分支和密钥链接及事件", r => {
     for (const target of ["repository secrets", "CI secrets", "仓库密钥", "CI 密钥"]) {

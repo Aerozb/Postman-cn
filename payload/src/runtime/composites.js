@@ -35,6 +35,71 @@
     }
   }
 
+  // 下载页的四个固定句式由链接和强调节点分隔；只拆分完整词条，不建立残句词典。
+  function fixDownloadOnboardingComposite(el) {
+    if (!/^(?:P|DIV|SPAN)$/.test(el.tagName) || !canRewriteCompositeText(el)) return false;
+    var patterns = [
+      {
+        parts: ["By downloading and using Postman, you agree to the ", "Privacy Policy", " and ", "Terms", "."],
+        kinds: ["text", "link", "text", "link", "text"]
+      },
+      {
+        parts: ["Not your OS?", " Download for Windows (", "x64", ", ", "ARM64", ") or Linux (", "x64", ", ", "ARM64", ")"],
+        kinds: ["bold", "text", "link", "text", "link", "text", "link", "text", "link", "text"]
+      },
+      {
+        parts: ["Not your OS?", " Download for Mac (", "Apple Silicon Chip", ", ", "Intel Chip", ") or Linux (", "x64", ", ", "ARM64", ")"],
+        kinds: ["bold", "text", "link", "text", "link", "text", "link", "text", "link", "text"]
+      },
+      {
+        parts: ["Not your OS?", " Download for Mac (", "Apple Silicon Chip", ", ", "Intel Chip", ") or Windows (", "x64", ", ", "ARM64", ")"],
+        kinds: ["bold", "text", "link", "text", "link", "text", "link", "text", "link", "text"]
+      }
+    ];
+    for (var patternIndex = 0; patternIndex < patterns.length; patternIndex += 1) {
+      var pattern = patterns[patternIndex];
+      if (el.childNodes.length !== pattern.parts.length) continue;
+      var translated = EXACT[normalize(pattern.parts.join(""))];
+      if (!translated) continue;
+      var leaves = [], replacements = [], cursor = 0, valid = true;
+      for (var partIndex = 0; partIndex < pattern.parts.length; partIndex += 1) {
+        var kind = pattern.kinds[partIndex];
+        var leaf = el.childNodes[partIndex];
+        if (kind !== "text") {
+          if (leaf.nodeType !== 1 || !(kind === "link" ? /^A$/ : /^(?:B|STRONG|SPAN)$/).test(leaf.tagName) ||
+              !canRewriteCompositeText(leaf) || leaf.childNodes.length !== 1) { valid = false; break; }
+          leaf = leaf.firstChild;
+          // Text 组件可在链接中增加一层 span；其他嵌套不猜测。
+          if (leaf.nodeType === 1 && leaf.tagName === "SPAN" && canRewriteCompositeText(leaf) && leaf.childNodes.length === 1) {
+            leaf = leaf.firstChild;
+          }
+        }
+        if (leaf.nodeType !== 3 || !canTranslateTextNode(leaf)) { valid = false; break; }
+        var replacement;
+        if (kind === "text") {
+          var end = partIndex + 1 < pattern.parts.length ? translated.indexOf(translate(pattern.parts[partIndex + 1]), cursor) : translated.length;
+          if (end < cursor) { valid = false; break; }
+          replacement = translated.slice(cursor, end);
+        } else {
+          replacement = translate(pattern.parts[partIndex]);
+          if (translated.slice(cursor, cursor + replacement.length) !== replacement) { valid = false; break; }
+        }
+        var current = normalize(leaf.nodeValue);
+        if (current !== normalize(pattern.parts[partIndex]) &&
+            current !== normalize(translate(pattern.parts[partIndex])) && current !== normalize(replacement)) {
+          valid = false; break;
+        }
+        leaves.push(leaf); replacements.push(replacement); cursor += replacement.length;
+      }
+      if (!valid || cursor !== translated.length) continue;
+      for (var leafIndex = 0; leafIndex < leaves.length; leafIndex += 1) {
+        if (leaves[leafIndex].nodeValue !== replacements[leafIndex]) leaves[leafIndex].nodeValue = replacements[leafIndex];
+      }
+      return true;
+    }
+    return false;
+  }
+
   function fixCompositeTextBlocks(root) {
     if (!root) {
       return;
@@ -61,6 +126,8 @@
         continue;
       }
       var text = normalize(nodes[j].innerText || nodes[j].textContent || "");
+      if (/^(?:By downloading and using Postman|下载并使用 Postman|Not your OS\?|不是你的操作系统？)/.test(text) &&
+          fixDownloadOnboardingComposite(nodes[j])) continue;
       // 12.39.5：完整帮助句被链接拆开时，复用整句词典并保留链接节点和事件。
       if (/^(?:P|DIV|SPAN)$/.test(nodes[j].tagName)) {
         var helpParts = nodes[j].childNodes;
