@@ -429,6 +429,59 @@ async function runLocalizationRuntimeTests() {
     r.el("code", "generate one here", p); p.appendChild(r.document.createTextNode("."));
     const original = p.textContent; r.api.fixCompositeTextBlocks(p); assert.equal(p.textContent, original);
   });
+  function accountNotice(r, parts, parent = r.document.body, tag = "strong") {
+    const p = r.el("p", "", parent);
+    for (const part of parts) {
+      if (typeof part === "string") p.appendChild(r.document.createTextNode(part));
+      else r.el("span", part[0], r.el(tag, "", p));
+    }
+    return p;
+  }
+  const privateDocs = [["docs.example.org"], " is private. Sign in with your Postman account to read it."];
+  const verifyEmail = ["We sent a 6-digit code to ", ["qa+1@example.invalid"], ". Enter it to change your email to ", ["qa+2@example.invalid"], "."];
+  const changedEmail = ["Your account now uses ", ["qa+2@example.invalid"], ". For your security, we signed you out on every device."];
+  test("登录和邮箱提示按完整句式翻译，保留域名、邮箱和强调节点", r => {
+    r.api.observe();
+    for (const parts of [privateDocs, verifyEmail, changedEmail]) {
+      for (const tag of ["strong", "b", "span"]) {
+        const p = accountNotice(r, parts, r.document.body, tag);
+        const nodes = [...p.childNodes], source = p.textContent;
+        const expected = r.localizer.translate(source);
+        assert.notEqual(expected, source);
+        r.localizer.walk(p); r.advance(700);
+        assert.equal(p.textContent, expected);
+        nodes.forEach((node, i) => {
+          assert.equal(p.childNodes[i], node);
+          if (node.nodeType === 1) assert.equal(node.textContent, parts[i][0]);
+        });
+        // React 局部恢复原文时只修复被恢复的文本。
+        const i = parts.length - 1;
+        nodes[i].nodeValue = parts[i]; r.flushMutations(); r.advance(700);
+        assert.equal(p.textContent, expected);
+        r.api.fixCompositeTextBlocks(p); assert.equal(r.flushMutations(), 0);
+      }
+    }
+  });
+  test("登录和邮箱提示不改写受保护区域、错误结构和非域名文本", r => {
+    for (const kind of ["code", "pre", "pm-code-editor", "response-body", "key-value-cell", "contenteditable"]) {
+      const parent = r.el(["code", "pre"].includes(kind) ? kind : "div");
+      if (kind === "contenteditable") parent.setAttribute("contenteditable", "true"); else parent.className = kind;
+      for (const parts of [privateDocs, verifyEmail, changedEmail]) {
+        const p = accountNotice(r, parts, parent);
+        const original = p.textContent;
+        r.localizer.walk(p); r.advance(700); assert.equal(p.textContent, original, kind);
+      }
+    }
+    const extra = accountNotice(r, [...verifyEmail, " Extra text"]);
+    const link = accountNotice(r, changedEmail, r.document.body, "a");
+    const wrongHost = accountNotice(r, [["not-a-host"], privateDocs[1]]);
+    const invalid = accountNotice(r, [verifyEmail[0], ["name"], ...verifyEmail.slice(2)]);
+    const protectedEmail = accountNotice(r, changedEmail);
+    protectedEmail.childNodes[1].setAttribute("contenteditable", "true");
+    for (const p of [extra, link, wrongHost, invalid, protectedEmail]) {
+      const original = p.textContent; r.api.fixCompositeTextBlocks(p); assert.equal(p.textContent, original);
+    }
+  });
   test("下载页协议和平台提示保留全部内联节点、链接及点击事件", r => {
     r.api.observe();
     const expected = {
@@ -980,6 +1033,23 @@ async function runLocalizationRuntimeTests() {
     const input = r.el("input"); r.localizer.walk(input); r.advance(100);
     input.setAttribute("placeholder", "Search Postman (append > to see and run commands)");
     r.advance(80); assert.equal(input.getAttribute("placeholder"), "搜索 Postman（输入 > 查看并运行命令）");
+  });
+  test("预加载早于 html 创建或页面替换根元素时，继续翻译新增节点和后续属性", r => {
+    const doc = r.document;
+    doc.removeChild(doc.documentElement); doc.documentElement = null;
+    r.api.observe();
+    for (let i = 0; i < 2; i++) {
+      if (doc.documentElement) doc.removeChild(doc.documentElement);
+      doc.documentElement = r.el("html", "", doc);
+      doc.body = r.el("body", "", doc.documentElement);
+      r.flushMutations();
+      const label = r.el("span", "Download chart (PNG)");
+      r.flushMutations(); assert.equal(label.textContent, "下载图表（PNG）");
+      label.firstChild.nodeValue = "Export chart or data";
+      label.setAttribute("title", "Download data (CSV)");
+      r.flushMutations(); assert.equal(label.textContent, "导出图表或数据");
+      assert.equal(label.getAttribute("title"), "下载数据（CSV）");
+    }
   });
   test("真实 Observer 处理异步属性并在自身写入后稳定", r => {
     const input = r.el("input"); r.api.observe(); input.setAttribute("placeholder", "Selected");

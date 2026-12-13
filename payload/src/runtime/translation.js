@@ -127,6 +127,11 @@
       return preserveOuter(text, normalize(translate(workspaceTitleMatch[1])) + " - " + normalize(translate(workspaceTitleMatch[2])));
     }
 
+    // Fern 的登录提示以域名开头。仅识别这句完整 UI，域名及其他以域名开头的数据保持原样。
+    if (trimmed.endsWith(" is private. Sign in with your Postman account to read it.")) {
+      var docsHost = trimmed.match(/^((?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}) is private\. Sign in with your Postman account to read it\.$/);
+      if (docsHost) return preserveOuter(text, docsHost[1] + " 是私有站点。请使用 Postman 账号登录后查看。");
+    }
     if (TECHNICAL_EXACT.test(trimmed) || LOOKS_LIKE_DATA.test(trimmed)) {
       return text;
     }

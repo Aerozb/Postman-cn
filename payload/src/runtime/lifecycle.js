@@ -87,15 +87,17 @@
   }
 
   function observe() {
-    if (observer || !document.documentElement) {
+    if (observer) {
       return;
     }
-    observer = new MutationObserver(handleMutations);
-    observer.observe(document.documentElement, {
+    // 预加载时 html 可能尚未创建，远端页面初始化时也可能替换它。监听稳定的 Document。
+    var nextObserver = new MutationObserver(handleMutations);
+    nextObserver.observe(document, {
       childList: true,
       subtree: true,
       characterData: true,
       attributes: true,
       attributeFilter: ATTRS
     });
+    observer = nextObserver;
   }

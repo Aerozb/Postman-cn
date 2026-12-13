@@ -736,7 +736,7 @@ async function main() {
     await cdp.send("Runtime.enable");
     await waitForVerificationReady(cdp, timeoutMs);
 
-    const expression = `(() => {
+    const expression = `(async () => {
       const sampleData = ${JSON.stringify(samples)};
       const evaluateTranslations = ${evaluateTranslations.toString()};
       const { knownEnglish, translationProbeTargets, translationProbeExpectations, translationPreservationTargets } = sampleData;
@@ -764,6 +764,23 @@ async function main() {
       };
       if (translationProbe.available) {
         Object.assign(translationProbe, evaluateTranslations(localizer, sampleData));
+
+        // 不调用 walk，等待本轮 MutationObserver 回调，检验页面加载后的自动汉化。
+        const dynamic = document.createElement("span");
+        dynamic.hidden = true;
+        dynamic.textContent = "New Environment";
+        dynamic.title = "Download chart (PNG)";
+        try {
+          document.body.appendChild(dynamic);
+          await Promise.resolve();
+          translationProbe.dynamic = dynamic.textContent === "新建环境" && dynamic.title === "下载图表（PNG）";
+          dynamic.firstChild.nodeValue = "Export chart or data";
+          dynamic.title = "Download data (CSV)";
+          await Promise.resolve();
+          translationProbe.dynamic = translationProbe.dynamic && dynamic.textContent === "导出图表或数据" && dynamic.title === "下载数据（CSV）";
+        } finally {
+          dynamic.remove();
+        }
 
         if (translationProbe.keyValueEditor.available) {
           const fixture = document.createElement("div");
@@ -972,6 +989,9 @@ async function main() {
     if (!result.translationProbe || !result.translationProbe.available) {
       failures.push("翻译探针不可用。");
     } else {
+      if (!result.translationProbe.dynamic) {
+        failures.push("页面新增或更新的节点未自动翻译文本和标题属性。");
+      }
       if (result.translationProbe.untranslated && result.translationProbe.untranslated.length) {
         failures.push(`翻译探针发现未翻译文案：${result.translationProbe.untranslated.join(", ")}`);
       }

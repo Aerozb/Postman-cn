@@ -100,6 +100,57 @@
     return false;
   }
 
+  // 文档登录和邮箱变更提示使用 <bold> 插值。用整句译文切分普通文本，保留原强调节点和插值。
+  function fixAccountNotice(el) {
+    if (!/^(P|DIV|SPAN)$/.test(el.tagName)) return false;
+    var nodes = el.childNodes;
+    var parts;
+    if (nodes.length === 2) {
+      parts = [null, " is private. Sign in with your Postman account to read it."];
+    } else if (nodes.length === 3) {
+      parts = ["Your account now uses ", null, ". For your security, we signed you out on every device."];
+    } else if (nodes.length === 5) {
+      parts = ["We sent a 6-digit code to ", null, ". Enter it to change your email to ", null, "."];
+    } else return false;
+
+    var source = "", values = [];
+    for (var i = 0; i < parts.length; i++) {
+      var node = nodes[i];
+      if (parts[i] !== null) {
+        if (!canTranslateTextNode(node)) return false;
+        source += parts[i];
+      } else {
+        if (node.nodeType !== 1 || !/^(B|STRONG|SPAN)$/.test(node.tagName) ||
+            !canRewriteCompositeText(node) || node.childNodes.length !== 1) return false;
+        var leaf = node.firstChild;
+        if (leaf.nodeType === 1 && leaf.tagName === "SPAN" && leaf.childNodes.length === 1) leaf = leaf.firstChild;
+        if (!canTranslateTextNode(leaf) || !leaf.nodeValue || /\s/.test(leaf.nodeValue)) return false;
+        values[i] = leaf.nodeValue;
+        source += values[i];
+      }
+    }
+    var translated = translate(source);
+    if (translated === source) return false;
+    var cursor = 0, replacements = [];
+    for (var j = 0; j < parts.length; j++) {
+      if (parts[j] === null) {
+        if (!translated.startsWith(values[j], cursor)) return false;
+        cursor += values[j].length;
+      } else {
+        var end = j + 1 < parts.length ? translated.indexOf(values[j + 1], cursor) : translated.length;
+        if (end < cursor) return false;
+        replacements[j] = translated.slice(cursor, end);
+        var current = normalize(nodes[j].nodeValue);
+        if (current !== normalize(parts[j]) && current !== normalize(replacements[j])) return false;
+        cursor = end;
+      }
+    }
+    for (var k = 0; k < parts.length; k++) {
+      if (parts[k] !== null && nodes[k].nodeValue !== replacements[k]) nodes[k].nodeValue = replacements[k];
+    }
+    return true;
+  }
+
   function fixCompositeTextBlocks(root) {
     if (!root) {
       return;
@@ -126,6 +177,8 @@
         continue;
       }
       var text = normalize(nodes[j].innerText || nodes[j].textContent || "");
+      if (/(?: is private\. Sign in with your Postman account to read it\.$|^We sent a 6-digit code to |^我们已向 |^Your account now uses |^你的账号现已改用 )/.test(text) &&
+          fixAccountNotice(nodes[j])) continue;
       if (/^(?:By downloading and using Postman|下载并使用 Postman|Not your OS\?|不是你的操作系统？)/.test(text) &&
           fixDownloadOnboardingComposite(nodes[j])) continue;
       // 12.39.5：完整帮助句被链接拆开时，复用整句词典并保留链接节点和事件。
