@@ -866,6 +866,15 @@
     "dec": 12
   };
 
+  // 仅在明确的 UI 句式中本地化英文日历日期。纯数字日期保留原格式，避免猜测月日顺序。
+  function uiCalendarDate(value) {
+    var parts = value.match(/^(?:(\d{1,2}) )?([A-Za-z]+)\.?(?: (\d{1,2}))?(?:,? (\d{4}))?$/);
+    if (!parts) return value;
+    var key = parts[2].toLowerCase(), month = MONTHS[key] || SHORT_MONTHS[key];
+    var day = parts[1] || parts[3];
+    return (parts[4] ? parts[4] + "年" : "") + month + "月" + (day ? Number(day) + "日" : "");
+  }
+
   function translatePublicApiNetworkSearchScope(scope) {
     var value = normalize(scope).replace(/[’']/g, "").replace(/^for\s+/i, "").toLowerCase();
     var compact = value.replace(/\s+/g, "");

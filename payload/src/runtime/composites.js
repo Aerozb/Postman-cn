@@ -35,10 +35,21 @@
     }
   }
 
-  // 下载页的四个固定句式由链接和强调节点分隔；只拆分完整词条，不建立残句词典。
-  function fixDownloadOnboardingComposite(el) {
-    if (!/^(?:P|DIV|SPAN)$/.test(el.tagName) || !canRewriteCompositeText(el)) return false;
+  // 链接和强调节点分隔的固定句式。只拆分完整词条，不建立残句词典。
+  function fixInlineNotice(el) {
+    if (!/^(?:P|DIV|SPAN|LABEL)$/.test(el.tagName) || !canRewriteCompositeText(el)) return false;
     var patterns = [
+      {
+        parts: ["To connect Wiz, ", "create a Service Account in Wiz", " and paste the credentials below."],
+        kinds: ["text", "link", "text"]
+      },
+      {
+        parts: ["The Workflow in Microsoft Teams that determines where the notification is posted. ", "Learn how to set up a workflow"],
+        kinds: ["text", "link"]
+      },
+      { parts: ["If not, ", "copy link", " and paste it in."], kinds: ["text", "link", "text"] },
+      { parts: ["What issue are you facing?", " (required)"], kinds: ["bold", "text"] },
+      { parts: ["Describe your issue", " (required)"], kinds: ["bold", "text"] },
       {
         parts: ["By downloading and using Postman, you agree to the ", "Privacy Policy", " and ", "Terms", "."],
         kinds: ["text", "link", "text", "link", "text"]
@@ -77,11 +88,11 @@
         if (leaf.nodeType !== 3 || !canTranslateTextNode(leaf)) { valid = false; break; }
         var replacement;
         if (kind === "text") {
-          var end = partIndex + 1 < pattern.parts.length ? translated.indexOf(translate(pattern.parts[partIndex + 1]), cursor) : translated.length;
+          var end = partIndex + 1 < pattern.parts.length ? translated.indexOf(inlineLabel(pattern.parts[partIndex + 1]), cursor) : translated.length;
           if (end < cursor) { valid = false; break; }
           replacement = translated.slice(cursor, end);
         } else {
-          replacement = translate(pattern.parts[partIndex]);
+          replacement = inlineLabel(pattern.parts[partIndex]);
           if (translated.slice(cursor, cursor + replacement.length) !== replacement) { valid = false; break; }
         }
         var current = normalize(leaf.nodeValue);
@@ -98,6 +109,44 @@
       return true;
     }
     return false;
+
+    function inlineLabel(part) {
+      return translate(part === "copy link" ? "Copy link" : part);
+    }
+  }
+
+  // 仅识别升级确认框的完整结构。加粗部分是用户输入的集合名，可能恰好叫 Send。
+  function upgradeNoticeParts(el) {
+    if (!el || !/^(P|DIV|SPAN|LABEL)$/.test(el.tagName)) return null;
+    var nodes = el.childNodes;
+    if ((nodes.length !== 2 && nodes.length !== 3) || nodes[0].nodeType !== 3 ||
+        !/^(B|STRONG|SPAN)$/.test(nodes[1].tagName) || nodes[1].childNodes.length !== 1) return null;
+    var confirm = nodes.length === 2, first = normalize(nodes[0].nodeValue);
+    if (confirm ? !/^(To confirm, type|如要确认，请输入)$/.test(first) : !/^(You are about to upgrade|你即将升级)$/.test(first)) return null;
+    if (!canRewriteCompositeText(el) || !canTranslateTextNode(nodes[0])) return null;
+    var name = nodes[1].firstChild;
+    if (name.tagName === "SPAN" && name.childNodes.length === 1) name = name.firstChild;
+    if (!canTranslateTextNode(name) || !normalize(name.nodeValue)) return null;
+    var tail = ". After the upgrade, it can hold gRPC, GraphQL, WebSocket and other requests.";
+    // 用固定标记切分整句，避免名称中的空白、美元符或英文单词被归一化或再次翻译。
+    var parts = translate(confirm ? "To confirm, type {name}" : "You are about to upgrade {name}" + tail).split("{name}");
+    if (parts.length !== 2 || !/[\u4e00-\u9fff]/.test(parts[0])) return null;
+    if (!confirm && (!canTranslateTextNode(nodes[2]) ||
+        (normalize(nodes[2].nodeValue) !== tail && normalize(nodes[2].nodeValue) !== parts[1]))) return null;
+    return { name: name, parts: parts };
+  }
+
+  // 不对带输入框的容器做整块替换，只修改已确认的两个普通文本节点。
+  function fixNotificationLimit(el) {
+    var nodes = el.childNodes;
+    if (nodes.length !== 3 || nodes[1].tagName !== "INPUT" || nodes[1].getAttribute("type") !== "number" ||
+        !canTranslateTextNode(nodes[0]) || !canTranslateTextNode(nodes[2]) || isVolatileDropdownElement(el)) return false;
+    var before = normalize(nodes[0].nodeValue), after = normalize(nodes[2].nodeValue);
+    if (!["Stop notifications after", translate("Stop notifications after"), "连续失败"].includes(before) ||
+        !["consecutive failures", translate("consecutive failures"), "次后停止通知"].includes(after)) return false;
+    if (nodes[0].nodeValue !== "连续失败 ") nodes[0].nodeValue = "连续失败 ";
+    if (nodes[2].nodeValue !== " 次后停止通知") nodes[2].nodeValue = " 次后停止通知";
+    return true;
   }
 
   // 文档登录和邮箱变更提示使用 <bold> 插值。用整句译文切分普通文本，保留原强调节点和插值。
@@ -173,14 +222,24 @@
     }
 
     for (var j = 0; j < nodes.length; j += 1) {
+      if (nodes[j].childNodes.length === 3 && fixNotificationLimit(nodes[j])) continue;
       if (!canRewriteCompositeText(nodes[j]) || isVolatileDropdownElement(nodes[j])) {
         continue;
       }
       var text = normalize(nodes[j].innerText || nodes[j].textContent || "");
       if (/(?: is private\. Sign in with your Postman account to read it\.$|^We sent a 6-digit code to |^我们已向 |^Your account now uses |^你的账号现已改用 )/.test(text) &&
           fixAccountNotice(nodes[j])) continue;
-      if (/^(?:By downloading and using Postman|下载并使用 Postman|Not your OS\?|不是你的操作系统？)/.test(text) &&
-          fixDownloadOnboardingComposite(nodes[j])) continue;
+      if (/^(?:To confirm, type |如要确认，请输入|You are about to upgrade |你即将升级)/.test(text)) {
+        var notice = upgradeNoticeParts(nodes[j]);
+        if (notice) {
+          var children = nodes[j].childNodes;
+          if (children[0].nodeValue !== notice.parts[0]) children[0].nodeValue = notice.parts[0];
+          if (children[2] && children[2].nodeValue !== notice.parts[1]) children[2].nodeValue = notice.parts[1];
+          continue;
+        }
+      }
+      if (/^(?:By downloading and using Postman|下载并使用 Postman|Not your OS\?|不是你的操作系统？|To connect Wiz,|要连接 Wiz|The Workflow in Microsoft Teams|Microsoft Teams 中的工作流|If not,|如果不是，|如果没有，|What issue are you facing\?|你遇到了什么问题？|Describe your issue|描述你的问题)/.test(text) &&
+          fixInlineNotice(nodes[j])) continue;
       // 12.39.5：完整帮助句被链接拆开时，复用整句词典并保留链接节点和事件。
       if (/^(?:P|DIV|SPAN)$/.test(nodes[j].tagName)) {
         var helpParts = nodes[j].childNodes;

@@ -12,6 +12,18 @@
     if (!canTranslateTextNode(node)) {
       return;
     }
+    var inline = node.parentElement;
+    if (inline && normalize(node.nodeValue) === "copy link") {
+      var link = inline.tagName === "SPAN" ? inline.parentElement : inline;
+      if (link && link.tagName === "A" && link.parentElement && !isVolatileDropdownElement(link) &&
+          fixInlineNotice(link.parentElement)) return;
+    }
+    if (inline && /^(B|STRONG|SPAN)$/.test(inline.tagName) && inline.childNodes.length === 1) {
+      var owner = inline.parentElement;
+      if (owner && /^(B|STRONG|SPAN)$/.test(owner.tagName) && owner.childNodes.length === 1) owner = owner.parentElement;
+      var upgrade = upgradeNoticeParts(owner);
+      if (upgrade && upgrade.name === node) return;
+    }
     if (
       normalize(node.nodeValue).toLowerCase() === "hidden" &&
       node.parentElement &&
@@ -53,6 +65,13 @@
         continue;
       }
       var value = el.getAttribute(attr);
+      // 外部保管库的选择框可使用任意密钥名。仅在复选框的无障碍标签中处理未知名称。
+      if (attr === "aria-label" && /^Select [^<>\r\n]{1,180}$/.test(value) &&
+          ((el.tagName === "INPUT" && el.getAttribute("type") === "checkbox" && canTranslateEditableValue(el)) ||
+           (el.getAttribute("role") === "checkbox" && !shouldSkipElement(el))) && translate(value) === value) {
+        el.setAttribute(attr, "选择 " + value.slice(7));
+        continue;
+      }
       // 文档树的动态名称属于用户内容；仅给具有原生展开状态的控件翻译无障碍动作。
       // 普通文本、代码区和没有 aria-expanded 的未知标签不套用宽泛名称规则。
       var expansionLabel = attr === "aria-label" && !shouldSkipElement(el) &&

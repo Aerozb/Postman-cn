@@ -815,6 +815,28 @@ const samples = {
     "Once deleted, a workspace is gone forever along with its data."
   ],
   "translationProbeExpectations": [
+    // 12.41.3：保管库、集成、MCP 任务、覆盖率、用量与集合升级。
+    ["Checking your Wiz connection…","正在检查你的 Wiz 连接…"],
+    ["Stop notifications after 5 consecutive failures","连续失败 5 次后停止通知"],
+    ["Client ID auth-123 · Last changed Dec 18, 2026","客户端 ID auth-123 · 上次更改时间为 2026年12月18日"],
+    ["Hide Exposed Secrets","隐藏已暴露的密钥"],
+    ["Sign in to AWS Secrets Manager with SSO to discover secrets.","请通过 SSO 登录 AWS Secrets Manager 以发现密钥。"],
+    ["Link 1 secret","关联 1 个密钥"],
+    ["2 secrets linked from Azure. Values stay in your vault.","已从 Azure 关联 2 个密钥。密钥值仍保存在你的保管库中。"],
+    ["1,234 secrets found · 2 selected","找到 1,234 个密钥 · 已选择 2 个"],
+    ["A secret named \"prod_v2\" already exists.","名为“prod_v2”的密钥已存在。"],
+    ["4 linked · 2 skipped · 1 failed","已关联 4 个 · 已跳过 2 个 · 失败 1 个"],
+    ["The task failed: NETWORK_TIMEOUT","任务失败：NETWORK_TIMEOUT"],
+    ["3.5 s","3.5 秒"],
+    ["Copy command: npm test","复制命令：npm test"],
+    ["More information about Codeowners","详细了解代码负责人"],
+    ["All codeowners unit coverage","所有代码负责人的单元测试覆盖率"],
+    ["Dec 2026: 3 of 15 seats occupied","2026年12月：共 15 个席位，已占用 3 个"],
+    ["Sep: 55 of 50, over the limit","9月：已用 55，上限为 50，已超限"],
+    ["Open details for Occupied seats","查看已占用席位详情"],
+    ["To confirm, type Atlas","如要确认，请输入 Atlas"],
+    ["To confirm, type Atlas below.","请在下面输入 Atlas 以确认。"],
+    ["To confirm, type \"Atlas\" in the box below","请在下方输入框中输入 \"Atlas\" 以确认"],
     // 12.40.4：数据可视化、覆盖率、Git、技能文件、文档和账号。
     ["Download chart (PNG)","下载图表（PNG）"],
     ["Column \"order_total\" is not in the current result","当前结果中没有列“order_total”"],
@@ -2717,6 +2739,13 @@ const samples = {
     ]
   ],
   "translationPreservationTargets": [
+    "Select orders-prod",
+    "Expired subscription",
+    "Client ID is",
+    "Show experimental",
+    "Hide private balances",
+    "30 of 50",
+    "API key details",
     // 12.40.4：不把普通句子猜成分支名、列名或错误码，不改域名和未知状态。
     "Couldn't publish collection.",
     "Couldn't publish changes.",

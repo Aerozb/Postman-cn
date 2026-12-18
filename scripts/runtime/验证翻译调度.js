@@ -482,6 +482,59 @@ async function runLocalizationRuntimeTests() {
       const original = p.textContent; r.api.fixCompositeTextBlocks(p); assert.equal(p.textContent, original);
     }
   });
+  test("集成帮助、复制链接与问题标签保持事件和节点，局部回写后仍稳定", r => {
+    r.api.observe();
+    for (const [prefix, label, suffix, tag] of [
+      ["To connect Wiz, ", "create a Service Account in Wiz", " and paste the credentials below.", "a"],
+      ["The Workflow in Microsoft Teams that determines where the notification is posted. ", "Learn how to set up a workflow", "", "a"],
+      ["If not, ", "copy link", " and paste it in.", "a"],
+      ["", "What issue are you facing?", " (required)", "strong"],
+      ["", "Describe your issue", " (required)", "strong"]
+    ]) {
+      const p = r.el("p");
+      if (prefix) p.appendChild(r.document.createTextNode(prefix));
+      const inline = r.el(tag, "", p), inner = r.el("span", label, inline);
+      if (suffix) p.appendChild(r.document.createTextNode(suffix));
+      const parts = [...p.childNodes], expected = r.localizer.translate(prefix + label + suffix);
+      let clicks = 0; inline.addEventListener("click", () => clicks++);
+      r.localizer.walk(p); r.advance(700);
+      assert.equal(p.textContent, expected); assert.deepEqual(p.childNodes, parts);
+      inline.dispatchEvent({ type: "click" }); assert.equal(clicks, 1);
+      inner.firstChild.nodeValue = label; r.flushMutations(); r.advance(700);
+      assert.equal(p.textContent, expected);
+      r.api.fixCompositeTextBlocks(p); assert.equal(r.flushMutations(), 0);
+    }
+  });
+  test("集合升级保留与词典重名的集合名称，数字输入框仅修改两侧说明", r => {
+    r.api.observe();
+    const tail = ". After the upgrade, it can hold gRPC, GraphQL, WebSocket and other requests.";
+    for (const parts of [["To confirm, type ", ["Send"]], ["You are about to upgrade ", ["Send"], tail]]) {
+      const p = accountNotice(r, parts), expected = r.localizer.translate(p.textContent);
+      r.localizer.walk(p); r.advance(700);
+      assert.equal(p.textContent, expected); assert.equal(p.childNodes[1].textContent, "Send");
+    }
+    for (const protectedArea of [false, true]) {
+      const p = r.el("label"); if (protectedArea) p.className = "response-body";
+      p.appendChild(r.document.createTextNode("Stop notifications after "));
+      const input = r.el("input", "", p); input.setAttribute("type", "number"); input.value = "7";
+      p.appendChild(r.document.createTextNode(" consecutive failures"));
+      const original = p.textContent;
+      r.localizer.walk(p); r.advance(700);
+      assert.equal(p.textContent, protectedArea ? original : "连续失败  次后停止通知");
+      assert.equal(p.childNodes[1], input); assert.equal(input.value, "7");
+      r.api.fixCompositeTextBlocks(p); assert.equal(r.flushMutations(), 0);
+    }
+  });
+  test("选择密钥的未知名称仅处理复选框的无障碍标签", r => {
+    for (const [type, protectedArea] of [["checkbox", false], ["checkbox", true], ["text", false]]) {
+      const p = r.el("div"); if (protectedArea) p.className = "pm-code-editor";
+      const input = r.el("input", "", p); input.setAttribute("type", type);
+      input.setAttribute("aria-label", "Select orders-prod"); input.value = "orders-prod";
+      r.localizer.walk(p);
+      assert.equal(input.getAttribute("aria-label"), type === "checkbox" && !protectedArea ? "选择 orders-prod" : "Select orders-prod");
+      assert.equal(input.value, "orders-prod");
+    }
+  });
   test("下载页协议和平台提示保留全部内联节点、链接及点击事件", r => {
     r.api.observe();
     const expected = {
