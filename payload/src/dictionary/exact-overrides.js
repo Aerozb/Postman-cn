@@ -958,7 +958,7 @@
     "API Catalog navigation": "API 目录导航",
     "Governance Groups": "治理组",
     "Integrated services": "集成服务",
-    "Partner Manager": "合作伙伴管理器",
+    "Partner Manager": "合作伙伴管理员",
     "Service discovery": "服务发现",
     "System Environment": "系统环境",
     "System 环境": "系统环境",

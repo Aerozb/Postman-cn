@@ -866,6 +866,11 @@
     "dec": 12
   };
 
+  // 插件引导页提供英文格式的智能体列表。仅处理连接词，不把产品名当成 UI 词条翻译。
+  function agentListLabel(names) {
+    return names.replace(/,? and /g, " 和 ").replace(/, /g, "、");
+  }
+
   // 仅在明确的 UI 句式中本地化英文日历日期。纯数字日期保留原格式，避免猜测月日顺序。
   function uiCalendarDate(value) {
     var parts = value.match(/^(?:(\d{1,2}) )?([A-Za-z]+)\.?(?: (\d{1,2}))?(?:,? (\d{4}))?$/);

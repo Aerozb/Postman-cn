@@ -482,9 +482,22 @@ async function runLocalizationRuntimeTests() {
       const original = p.textContent; r.api.fixCompositeTextBlocks(p); assert.equal(p.textContent, original);
     }
   });
-  test("集成帮助、复制链接与问题标签保持事件和节点，局部回写后仍稳定", r => {
+  test("帮助链接、工作区权限与问题标签保持事件和节点，局部回写后仍稳定", r => {
     r.api.observe();
     for (const [prefix, label, suffix, tag] of [
+      ["", "Set up CI/CD", " to keep Postman Cloud in sync automatically.", "a"],
+      ["Store this value securely in your ", "vault", " and use it through a variable.", "a"],
+      ["Run this test on every build with the Postman CLI. ", "Read the setup guide", "", "a"],
+      ["Run this on the machine that runs your pipeline, or see ", "other ways to install", ".", "a"],
+      ["Making this workspace accessible to ", "Anyone on the internet", " will make all its content publicly viewable. You can change the workspace access at any time.", "strong"],
+      ["You’ll become the ", "Partner Manager", " and can manage partner access.", "strong"],
+      ["", "Anyone on the internet", " will lose access to this workspace. You can change the workspace access at any time.", "strong"],
+      ["To make this workspace accessible to ", "anyone on the internet", ", you need approval from one of your Community Managers.", "strong"],
+      ["To share this workspace with ", "invited partners", ", you need approval from one of your Partner Managers.", "strong"],
+      ["Meanwhile, ", "everyone in your team", " will get access.", "strong"],
+      ["To give ", "everyone in Platform", " access to this workspace, you need approval from one of your reviewers.", "strong"],
+      ["Meanwhile, ", "everyone in QA", " will get access.", "strong"],
+      ["", "2 partners", " have access to this workspace. Partners are removed before it moves inside your team, and lose access to it.", "strong"],
       ["To connect Wiz, ", "create a Service Account in Wiz", " and paste the credentials below.", "a"],
       ["The Workflow in Microsoft Teams that determines where the notification is posted. ", "Learn how to set up a workflow", "", "a"],
       ["If not, ", "copy link", " and paste it in.", "a"],
@@ -504,6 +517,56 @@ async function runLocalizationRuntimeTests() {
       assert.equal(p.textContent, expected);
       r.api.fixCompositeTextBlocks(p); assert.equal(r.flushMutations(), 0);
     }
+  });
+  test("自动推送只翻译完整横幅，保留分支、链接及受保护数据", r => {
+    r.api.observe();
+    for (const [prefix, suffix, tail] of [
+      ["Keep this workspace in sync with ", ", no CI needed. Postman pushes every merge for you through the Postman GitHub App, so you don’t need a workflow file or an API key."],
+      ["One more step: install the Postman GitHub App on pm-lab. It lets Postman see merges to ", " and push them to this workspace."],
+      ["Turn on auto-push and Postman pushes every merge to ", " here. No CI or API key needed."],
+      ["Merges to ", " will push here. Waiting for the first one."],
+      ["Merges to ", " aren’t pushing. Turn it off and on again from Get Started."],
+      ["Auto-push is on. Every merge to ", " updates this workspace. Track each push in the ", " of the sidebar."],
+      ["Auto-push is paused, so merges to ", " aren’t updating this workspace. Make sure you can still access the repo and this workspace, then turn auto-push off and on again."],
+    ]) {
+      for (const tag of ["code", "span"]) {
+        const p = r.el("p", prefix), branch = r.el(tag, "Send", p);
+        const after = p.appendChild(r.document.createTextNode(suffix));
+        const link = tail && r.el("a", "Workspace section", p);
+        if (tail) p.appendChild(r.document.createTextNode(tail));
+        const expected = r.localizer.translate(p.textContent);
+        assert.notEqual(expected, p.textContent);
+        r.localizer.walk(p); r.advance(700);
+        assert.equal(p.textContent, expected); assert.equal(branch.textContent, "Send");
+        if (link) assert.equal(p.childNodes[3], link);
+        after.nodeValue = suffix; r.flushMutations(); r.advance(700);
+        assert.equal(p.textContent, expected);
+        r.api.fixCompositeTextBlocks(p); assert.equal(r.flushMutations(), 0);
+      }
+    }
+    for (const area of ["response-body", "key-value-cell", "pm-code-editor", "contenteditable"]) {
+      const p = r.el("p", "Merges to ");
+      if (area === "contenteditable") p.setAttribute(area, "true"); else p.className = area;
+      r.el("span", "Send", p); p.appendChild(r.document.createTextNode(" will push here. Waiting for the first one."));
+      const before = p.textContent; r.localizer.walk(p); r.advance(700);
+      assert.equal(p.textContent, before);
+    }
+    const wrong = r.el("p", "Merges to "); r.el("code", "Send", wrong);
+    wrong.appendChild(r.document.createTextNode(" elsewhere."));
+    const before = wrong.textContent; r.localizer.walk(wrong); r.advance(700);
+    assert.equal(wrong.textContent, before);
+  });
+  test("数据集空状态保留换行和创建按钮；仅对图片替代文本翻译标志后缀", r => {
+    const p = r.el("p", "There are no views in this dataset yet.");
+    const br = r.el("br", "", p), button = r.el("button", "Create one", p);
+    p.appendChild(r.document.createTextNode(" now from a CSV or JSON."));
+    const img = r.el("img"); img.setAttribute("alt", "Atlas logo");
+    const data = r.el("div"); data.className = "response-body";
+    const raw = r.el("img", "", data); raw.setAttribute("alt", "Atlas logo");
+    r.localizer.walk(r.document.body); r.advance(700);
+    assert.equal(p.textContent, "此数据集还没有视图。创建一个视图，使用 CSV 或 JSON 文件作为数据源。");
+    assert.equal(p.childNodes[1], br); assert.equal(p.childNodes[2], button);
+    assert.equal(img.getAttribute("alt"), "Atlas 标志"); assert.equal(raw.getAttribute("alt"), "Atlas logo");
   });
   test("集合升级保留与词典重名的集合名称，数字输入框仅修改两侧说明", r => {
     r.api.observe();

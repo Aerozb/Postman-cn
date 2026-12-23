@@ -36,9 +36,54 @@
   }
 
   // 链接和强调节点分隔的固定句式。只拆分完整词条，不建立残句词典。
-  function fixInlineNotice(el) {
-    if (!/^(?:P|DIV|SPAN|LABEL)$/.test(el.tagName) || !canRewriteCompositeText(el)) return false;
-    var patterns = [
+  var inlineNoticeTags = {
+    link: /^A$/, action: /^(?:A|BUTTON|SPAN)$/, bold: /^(?:B|STRONG|SPAN)$/, role: /^(?:A|B|STRONG|SPAN)$/
+  };
+  var inlineNotices = [
+      {
+        parts: ["Set up CI/CD", " to keep Postman Cloud in sync automatically."],
+        kinds: ["action", "text"]
+      },
+      {
+        parts: ["There are no views in this dataset yet. ", "Create one", " now from a CSV or JSON."],
+        kinds: ["text", "action", "text"], lineBreak: true
+      },
+      {
+        parts: ["Store this value securely in your ", "vault", " and use it through a variable."],
+        kinds: ["text", "link", "text"]
+      },
+      {
+        parts: ["Run this test on every build with the Postman CLI. ", "Read the setup guide"],
+        kinds: ["text", "link"]
+      },
+      {
+        parts: ["Run this on the machine that runs your pipeline, or see ", "other ways to install", "."],
+        kinds: ["text", "link", "text"]
+      },
+      {
+        parts: ["Making this workspace accessible to ", "Anyone on the internet", " will make all its content publicly viewable. You can change the workspace access at any time."],
+        kinds: ["text", "bold", "text"]
+      },
+      {
+        parts: ["You’ll become the ", "Partner Manager", " and can manage partner access."],
+        kinds: ["text", "role", "text"]
+      },
+      {
+        parts: ["Anyone on the internet", " will lose access to this workspace. You can change the workspace access at any time."],
+        kinds: ["bold", "text"]
+      },
+      {
+        parts: ["To make this workspace accessible to ", "anyone on the internet", ", you need approval from one of your Community Managers."],
+        kinds: ["text", "bold", "text"]
+      },
+      {
+        parts: ["To share this workspace with ", "invited partners", ", you need approval from one of your Partner Managers."],
+        kinds: ["text", "bold", "text"]
+      },
+      {
+        parts: ["Meanwhile, ", "everyone in your team", " will get access."],
+        kinds: ["text", "bold", "text"]
+      },
       {
         parts: ["To connect Wiz, ", "create a Service Account in Wiz", " and paste the credentials below."],
         kinds: ["text", "link", "text"]
@@ -66,22 +111,55 @@
         parts: ["Not your OS?", " Download for Mac (", "Apple Silicon Chip", ", ", "Intel Chip", ") or Windows (", "x64", ", ", "ARM64", ")"],
         kinds: ["bold", "text", "link", "text", "link", "text", "link", "text", "link", "text"]
       }
-    ];
-    for (var patternIndex = 0; patternIndex < patterns.length; patternIndex += 1) {
-      var pattern = patterns[patternIndex];
-      if (el.childNodes.length !== pattern.parts.length) continue;
-      var translated = EXACT[normalize(pattern.parts.join(""))];
-      if (!translated) continue;
+  ];
+
+  // 工作区权限弹窗在 strong 中展示团队范围或合作伙伴人数。只接受已知的完整上下文。
+  function accessNotice(el) {
+    var nodes = el.childNodes;
+    if (nodes.length === 2 && inlineNoticeTags.bold.test(nodes[0].tagName)) {
+      var count = normalize(nodes[0].textContent).match(/^(\d+(?:,\d{3})*) (?:partners?|位合作伙伴)$/);
+      if (count) {
+        var single = count[1] === "1";
+        return {
+          parts: [count[1] + (single ? " partner" : " partners"), (single ? " has" : " have") +
+            " access to this workspace. Partners are removed before it moves inside your team, and lose access to it."],
+          kinds: ["bold", "text"]
+        };
+      }
+    }
+    if (nodes.length !== 3 || !inlineNoticeTags.bold.test(nodes[1].tagName)) return null;
+    var team = normalize(nodes[1].textContent).match(/^(?:everyone in ([^<>]{1,160})|([^<>]{1,160}) 中的所有成员)$/);
+    if (!team) return null;
+    var label = "everyone in " + (team[1] || team[2]);
+    var request = /^(?:To give|如需授予)$/.test(normalize(nodes[0].nodeValue));
+    return {
+      parts: request ? ["To give ", label, " access to this workspace, you need approval from one of your reviewers."] :
+        ["Meanwhile, ", label, " will get access."],
+      kinds: ["text", "bold", "text"]
+    };
+  }
+
+  function fixInlineNotice(el) {
+    if (!/^(?:P|DIV|SPAN|LABEL)$/.test(el.tagName) || !canRewriteCompositeText(el)) return false;
+    var dynamic = accessNotice(el);
+    for (var patternIndex = dynamic ? -1 : 0; patternIndex < inlineNotices.length; patternIndex += 1) {
+      var pattern = patternIndex < 0 ? dynamic : inlineNotices[patternIndex];
+      var hasBreak = pattern.lineBreak && el.childNodes.length === 4 && el.childNodes[1].tagName === "BR";
+      if (el.childNodes.length !== pattern.parts.length + (hasBreak ? 1 : 0)) continue;
+      var source = normalize(pattern.parts.join(""));
+      var translated = pattern === dynamic ? translate(source) : EXACT[source];
+      if (!translated || translated === source) continue;
       var leaves = [], replacements = [], cursor = 0, valid = true;
       for (var partIndex = 0; partIndex < pattern.parts.length; partIndex += 1) {
         var kind = pattern.kinds[partIndex];
-        var leaf = el.childNodes[partIndex];
+        var leaf = el.childNodes[partIndex + (hasBreak && partIndex > 0 ? 1 : 0)];
         if (kind !== "text") {
-          if (leaf.nodeType !== 1 || !(kind === "link" ? /^A$/ : /^(?:B|STRONG|SPAN)$/).test(leaf.tagName) ||
+          if (leaf.nodeType !== 1 || !inlineNoticeTags[kind].test(leaf.tagName) ||
               !canRewriteCompositeText(leaf) || leaf.childNodes.length !== 1) { valid = false; break; }
           leaf = leaf.firstChild;
           // Text 组件可在链接中增加一层 span；其他嵌套不猜测。
-          if (leaf.nodeType === 1 && leaf.tagName === "SPAN" && canRewriteCompositeText(leaf) && leaf.childNodes.length === 1) {
+          if (leaf.nodeType === 1 && (leaf.tagName === "SPAN" || (kind === "role" && inlineNoticeTags.role.test(leaf.tagName))) &&
+              canRewriteCompositeText(leaf) && leaf.childNodes.length === 1) {
             leaf = leaf.firstChild;
           }
         }
@@ -134,6 +212,57 @@
     if (!confirm && (!canTranslateTextNode(nodes[2]) ||
         (normalize(nodes[2].nodeValue) !== tail && normalize(nodes[2].nodeValue) !== parts[1]))) return null;
     return { name: name, parts: parts };
+  }
+
+  // 自动推送横幅将分支名放在独立的 code/span 中。只改写其两侧的普通文本，
+  // 使用占位符定位译文，避免分支名恰好叫 Send 或 Settings 时被翻译。
+  var pushNotices = [
+    ["Keep this workspace in sync with ", ", no CI needed. Postman pushes every merge for you through the Postman GitHub App, so you don’t need a workflow file or an API key."],
+    ["One more step: install the Postman GitHub App on {owner}. It lets Postman see merges to ", " and push them to this workspace."],
+    ["Turn on auto-push and Postman pushes every merge to ", " here. No CI or API key needed."],
+    ["Merges to ", " will push here. Waiting for the first one."],
+    ["Merges to ", " aren’t pushing. Turn it off and on again from Get Started."],
+    ["Auto-push is on. Every merge to ", " updates this workspace. Track each push in the Workspace section of the sidebar."],
+    ["Auto-push is paused, so merges to ", " aren’t updating this workspace. Make sure you can still access the repo and this workspace, then turn auto-push off and on again."]
+  ];
+
+  function fixPushNotice(el) {
+    if (!el || !/^(P|DIV|SPAN)$/.test(el.tagName)) return false;
+    var nodes = el.childNodes;
+    if ((nodes.length !== 3 && nodes.length !== 5) || nodes[0].nodeType !== 3 ||
+        !/^(CODE|SPAN|STRONG|B)$/.test(nodes[1].tagName) || nodes[2].nodeType !== 3) return false;
+    var prefix = normalize(nodes[0].nodeValue);
+    if (!/^(?:Keep this workspace|让此工作区与|One more step:|还差一步：|Turn on auto-push|开启自动推送后|Merges to$|合并到$|Auto-push is (?:on|paused)|自动推送已(?:开启|暂停))/.test(prefix) ||
+        !canTranslateTextNode(nodes[0]) || !canTranslateTextNode(nodes[2]) || isVolatileDropdownElement(el)) return false;
+    var owner = prefix.match(/^(?:One more step: install the Postman GitHub App on |还差一步：请为 )([A-Za-z0-9-]{1,39})[. ]/);
+    for (var i = 0; i < pushNotices.length; i++) {
+      var before = pushNotices[i][0], after = pushNotices[i][1];
+      if (before.includes("{owner}")) {
+        if (!owner) continue;
+        before = before.replace("{owner}", owner[1]);
+      }
+      var parts = translate(before + "{branch}" + after).split("{branch}");
+      if (parts.length !== 2 || !/[一-鿿]/.test(parts[0]) ||
+          (prefix !== normalize(before) && prefix !== normalize(parts[0]))) continue;
+      var sources = [before, after], leaves = [nodes[0], nodes[2]];
+      if (nodes.length === 5) {
+        var label = "Workspace section", link = nodes[3];
+        if (!after.includes(label) || !/^(A|SPAN|BUTTON)$/.test(link.tagName) || !canRewriteCompositeText(link) ||
+            ![label, translate(label)].includes(normalize(link.textContent)) || !canTranslateTextNode(nodes[4])) continue;
+        sources = [before].concat(after.split(label));
+        parts = [parts[0]].concat(parts[1].split(translate(label)));
+        leaves.push(nodes[4]);
+      }
+      if (parts.length !== leaves.length || !leaves.every(function (leaf, j) {
+        var text = normalize(leaf.nodeValue);
+        return text === normalize(sources[j]) || text === normalize(parts[j]);
+      })) continue;
+      leaves.forEach(function (leaf, j) {
+        if (leaf.nodeValue !== parts[j]) leaf.nodeValue = parts[j];
+      });
+      return true;
+    }
+    return false;
   }
 
   // 不对带输入框的容器做整块替换，只修改已确认的两个普通文本节点。
@@ -223,6 +352,7 @@
 
     for (var j = 0; j < nodes.length; j += 1) {
       if (nodes[j].childNodes.length === 3 && fixNotificationLimit(nodes[j])) continue;
+      if (fixPushNotice(nodes[j])) continue;
       if (!canRewriteCompositeText(nodes[j]) || isVolatileDropdownElement(nodes[j])) {
         continue;
       }
@@ -238,8 +368,10 @@
           continue;
         }
       }
-      if (/^(?:By downloading and using Postman|下载并使用 Postman|Not your OS\?|不是你的操作系统？|To connect Wiz,|要连接 Wiz|The Workflow in Microsoft Teams|Microsoft Teams 中的工作流|If not,|如果不是，|如果没有，|What issue are you facing\?|你遇到了什么问题？|Describe your issue|描述你的问题)/.test(text) &&
-          fixInlineNotice(nodes[j])) continue;
+      if (/^(?:By downloading and using Postman|下载并使用 Postman|Not your OS\?|不是你的操作系统？|To connect Wiz,|要连接 Wiz|The Workflow in Microsoft Teams|Microsoft Teams 中的工作流|If not,|如果不是，|如果没有，|What issue are you facing\?|你遇到了什么问题？|Describe your issue|描述你的问题)/.test(text) ||
+          /^(?:Set up CI\/CD|设置 CI\/CD|There are no views in this dataset|此数据集还没有视图|Store this value securely|将此值安全地存入|Run this test on every build|在每次构建时使用|Run this on the machine|请在运行流水线|Making this workspace accessible|允许互联网上的任何人|You’ll become the|你将成为|Anyone on the internet|互联网上的任何人|To make this workspace accessible|如需允许互联网|To share this workspace with|如需与已邀请|Meanwhile,|在此期间，|To give |如需授予 |\d[\d,]* (?:partners? |位合作伙伴))/.test(text)) {
+        if (fixInlineNotice(nodes[j])) continue;
+      }
       // 12.39.5：完整帮助句被链接拆开时，复用整句词典并保留链接节点和事件。
       if (/^(?:P|DIV|SPAN)$/.test(nodes[j].tagName)) {
         var helpParts = nodes[j].childNodes;

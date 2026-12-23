@@ -1,4 +1,6 @@
   var RULES = [
+    // 复制链接的名称兜底不应吞下后续的英文用途说明。未知整句留给原界面。
+    [/^Copy link to (?:this )?[a-z][a-z -]{0,60} (?:for|with|from|and|to) [a-z][a-z -]{0,60}$/, function (text) { return text; }],
     /* === 12.28.6 ICU 单复数一致性修补（勿手改）=== */
     [/^([\d][\d,.]*)\s+Errors?$/, "$1 个错误"],
     [/^\+([\d][\d,.]*)\s+Args?$/, "+$1 个参数"],

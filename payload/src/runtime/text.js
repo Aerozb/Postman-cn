@@ -21,6 +21,7 @@
     if (inline && /^(B|STRONG|SPAN)$/.test(inline.tagName) && inline.childNodes.length === 1) {
       var owner = inline.parentElement;
       if (owner && /^(B|STRONG|SPAN)$/.test(owner.tagName) && owner.childNodes.length === 1) owner = owner.parentElement;
+      if (owner && owner.childNodes[1] && owner.childNodes[1].contains(node) && fixPushNotice(owner)) return;
       var upgrade = upgradeNoticeParts(owner);
       if (upgrade && upgrade.name === node) return;
     }
@@ -65,6 +66,12 @@
         continue;
       }
       var value = el.getAttribute(attr);
+      // 集成图标的名称来自用户选择的服务，只在图片的替代文本里翻译 logo 后缀。
+      if (attr === "alt" && el.tagName === "IMG" && !shouldSkipElement(el) &&
+          /^[^<>\r\n]{1,100} logo$/.test(value) && translate(value) === value) {
+        el.setAttribute(attr, value.slice(0, -5) + " 标志");
+        continue;
+      }
       // 外部保管库的选择框可使用任意密钥名。仅在复选框的无障碍标签中处理未知名称。
       if (attr === "aria-label" && /^Select [^<>\r\n]{1,180}$/.test(value) &&
           ((el.tagName === "INPUT" && el.getAttribute("type") === "checkbox" && canTranslateEditableValue(el)) ||
